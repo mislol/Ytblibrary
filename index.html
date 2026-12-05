@@ -1225,7 +1225,7 @@
         gap: 15px !important; /* الحفاظ على تباعد متناسق بين الكروت */
       }
 
-      /* 2. جعل الكارت يظهر كبطاقة عائمة ناعمة ومريحة للعين 👈 */
+      /* 2. جعل الكارت يظهر كبطاقة عائمة ناعمة ومريحة للعين مع السماح للقوائم بالظهور كاملة 👈 */
       .videos-grid:not(.list-layout) .video-card {
         border-radius: var(--border-radius) !important; /* إرجاع الانحناء الناعم للكرت (16px) */
         border: 1px solid var(--bg-tertiary) !important; /* إرجاع الحد الرفيع الأنيق */
@@ -1233,12 +1233,12 @@
         background-color: var(--bg-secondary) !important;
         border-bottom: none !important; /* إلغاء الفاصل السميك الملتصق */
         margin-bottom: 5px !important; /* تباعد خفيف جداً لمنع الالتصاق بالكرت التالي */
-        overflow: hidden !important; /* تجميد تدوير الحواف على العناصر الداخلية لتقص تلقائياً */
+        overflow: visible !important; /* السماح للقائمة المنسدلة بالظهور كاملة خارج حدود الكرت */
       }
 
-      /* 3. إلغاء تقويس حواف الصورة المصغرة المباشرة (حيث ستقص تلقائياً بفعل الـ overflow الخاص بالكرت الحاضن) 👈 */
+      /* 3. تقويس الحواف العلوية للصورة المصغرة مباشرة لتتطابق مع حواف الكرت الدائرية 👈 */
       .videos-grid:not(.list-layout) .thumbnail-area {
-        border-radius: 0 !important;
+        border-radius: var(--border-radius) var(--border-radius) 0 0 !important;
       }
 
       /* 4. حماية النصوص والأزرار بمسافة أمان مريحة وواسعة تمنع اختفائها واقترابها من حافظة الحماية 👈 */
