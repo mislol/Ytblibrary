@@ -509,11 +509,13 @@
       width: 100%; /* جعل مربع البحث يأخذ كامل عرض الشاشة */
     }
 
-    /* حاوية لتنظيم الأزرار تحت مربع البحث */
+    /* حاوية لتنظيم الأزرار تحت مربع البحث بجانب بعضها */
     .search-buttons-row {
       display: flex;
       gap: 10px;
       justify-content: flex-start; /* رص الأزرار بجانب بعضها من اليمين */
+      flex-wrap: wrap; /* التفاف تلقائي للأزرار على الشاشات الصغيرة */
+      align-items: center;
     }
 
     /* فئة إخفاء الفلاتر افتراضياً */
@@ -521,12 +523,26 @@
       display: none !important;
     }
 
-    /* تصغير زر التخطيط وزر خيارات التصفية الجديد */
-    #layoutToggleBtn, #filterToggleBtn {
+    /* تصغير زر التخطيط وزر خيارات التصفية وزر البلايليست الجديد */
+    #layoutToggleBtn, #filterToggleBtn, #playlistsQuickBtn {
       padding: 6px 12px;
       font-size: 0.75rem;
       height: 38px;
       white-space: nowrap;
+    }
+
+    #playlistsQuickBtn.active-playlist {
+      background-color: var(--accent-color);
+      border-color: var(--accent-color);
+      color: #ffffff;
+    }
+
+    #playlistsQuickLabel {
+      max-width: 150px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: inline-block;
+      vertical-align: middle;
     }
 
     .search-box input {
@@ -1192,6 +1208,20 @@
       .bulk-action-bar {
         bottom: 65px !important;
       }
+      .search-row-container {
+        position: relative;
+      }
+      .playlists-quick-container {
+        position: static !important;
+      }
+      .playlists-quick-container .categories-dropdown-menu {
+        left: 0 !important;
+        right: 0 !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        top: calc(100% + 6px) !important;
+      }
       .category-selection-area .dropdown-category-container {
         position: static !important;
       }
@@ -1571,6 +1601,14 @@
               <button id="layoutToggleBtn" class="btn btn-secondary" data-i18n-title="viewToggleTitle" title="تغيير نمط العرض">
                 <span data-i18n="viewList">📝 القائمة </span>
               </button>
+
+              <!-- زر وقائمة البلايليست الخاصة السريعة 👈 -->
+              <div class="playlists-quick-container" style="position: relative; display: inline-block;">
+                <button id="playlistsQuickBtn" class="btn btn-secondary" onclick="togglePlaylistsQuickMenu(event)">
+                  <span id="playlistsQuickLabel">📁 بلايليست</span> <span class="arrow">▾</span>
+                </button>
+                <ul id="playlistsQuickMenu" class="categories-dropdown-menu" style="inset-inline-start: 0; min-width: 260px; max-width: calc(100vw - 30px);"></ul>
+              </div>
             </div>
           </div>
         
@@ -1812,6 +1850,8 @@
     "searchPlaceholder": "ابحث عن عنوان، قناة أو تصنيف...",
     "viewList": "📝 القائمة",
     "viewGrid": "📱 الشبكة",
+    "playlistsBtn": "📁 بلايليست",
+    "allPlaylists": "📚 كل القوائم (الكل)",
     "viewToggleTitle": "تغيير نمط العرض",
     "toggleFilters": "⚙️ تصفية",
     "createNewCategory": "➕ إنشاء...",
@@ -1980,6 +2020,8 @@
     "searchPlaceholder": "Search by title, channel or category...",
     "viewList": "📝 List view",
     "viewGrid": "📱 Grid view",
+    "playlistsBtn": "📁 Playlists",
+    "allPlaylists": "📚 All playlists",
     "viewToggleTitle": "Switch view style",
     "toggleFilters": "⚙️ Filter Options",
     "createNewCategory": "➕ Create...",
@@ -2527,6 +2569,13 @@
           subMenu.classList.remove('show');
         }
 
+        // إغلاق قائمة البلايليست السريعة تلقائياً عند النقر في الخارج 👈
+        const playlistsQuickMenu = document.getElementById('playlistsQuickMenu');
+        const playlistsQuickBtn = document.getElementById('playlistsQuickBtn');
+        if (playlistsQuickMenu && playlistsQuickBtn && !playlistsQuickBtn.contains(e.target) && !playlistsQuickMenu.contains(e.target)) {
+          playlistsQuickMenu.classList.remove('show');
+        }
+
         // إغلاق قوائم الثلاث نقاط المفتوحة في البطاقات 👈
         if (!e.target.closest('.card-menu-btn') && !e.target.closest('.card-menu-dropdown')) {
           document.querySelectorAll('.card-menu-dropdown').forEach(dropdown => {
@@ -2759,6 +2808,10 @@
         // نتحقق أولاً ما إذا كانت القائمة المحفوظة لا تزال موجودة في الخيارات المتاحة
         const hasPlaylist = Array.from(playlistFilter.options).some(opt => opt.value === savedPlaylist);
         playlistFilter.value = hasPlaylist ? savedPlaylist : '';
+      }
+
+      if (typeof renderPlaylistsQuickMenu === 'function') {
+        renderPlaylistsQuickMenu();
       }
     }
 
@@ -5343,8 +5396,12 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         }
       });
 
+      if (typeof updatePlaylistsQuickUI === 'function') {
+        updatePlaylistsQuickUI();
+      }
+
       renderGrid();
-    } 
+    }
     
     // دالة ذكية ومطورة لفحص ما إذا كان الفيديو عبارة عن مقطع Short (تراعي تحديث يوتيوب لـ 3 دقائق) 👈
     function checkVideoIfShort(video) {
@@ -5935,6 +5992,156 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
     window.triggerContinueImport = triggerContinueImport;
     window.triggerCancelImport = triggerCancelImport;
     window.toggleSyncDropdown = toggleSyncDropdown;
+
+    // فتح وإغلاق قائمة البلايليست السريعة 👈
+    function togglePlaylistsQuickMenu(e) {
+      e.stopPropagation();
+      const menu = document.getElementById('playlistsQuickMenu');
+      if (menu) {
+        renderPlaylistsQuickMenu();
+        menu.classList.toggle('show');
+      }
+    }
+
+    // تحديث نص ولون زر "بلايليست" حسب القائمة المختارة حالياً 👈
+    function updatePlaylistsQuickUI() {
+      const btn = document.getElementById('playlistsQuickBtn');
+      const label = document.getElementById('playlistsQuickLabel');
+      const playlistFilter = document.getElementById('playlistFilter');
+      if (!btn || !label) return;
+
+      const currentVal = playlistFilter ? playlistFilter.value : '';
+      if (currentVal && activeView === 'library') {
+        label.textContent = `📁 ${currentVal}`;
+        btn.classList.add('active-playlist');
+      } else {
+        label.textContent = t('playlistsBtn');
+        btn.classList.remove('active-playlist');
+      }
+    }
+
+    // بناء عناصر قائمة البلايليست المحفوظة مع زر التحديث الصغير 🔄 👈
+    function renderPlaylistsQuickMenu() {
+      const menu = document.getElementById('playlistsQuickMenu');
+      const playlistFilter = document.getElementById('playlistFilter');
+      if (!menu) return;
+
+      menu.innerHTML = '';
+      const currentVal = playlistFilter ? playlistFilter.value : '';
+
+      // 1. خيار "الكل" للعودة لجميع قوائم المكتبة
+      const allLi = document.createElement('li');
+      allLi.className = 'dropdown-item-cat' + (!currentVal && activeView === 'library' ? ' active' : '');
+      const allSpan = document.createElement('span');
+      allSpan.textContent = t('allPlaylists');
+      allLi.appendChild(allSpan);
+      allLi.addEventListener('click', () => {
+        menu.classList.remove('show');
+        selectQuickPlaylist('');
+      });
+      menu.appendChild(allLi);
+
+      // 2. تجميع القوائم الموجودة حالياً في المكتبة
+      const playlistsMap = {};
+      allVideos.forEach(v => {
+        if (v.parentPlaylistName) {
+          if (!playlistsMap[v.parentPlaylistName]) {
+            const matchedId = v.parentPlaylistId || Object.keys(playlistNamesMap).find(pid => playlistNamesMap[pid] === v.parentPlaylistName) || '';
+            playlistsMap[v.parentPlaylistName] = {
+              name: v.parentPlaylistName,
+              id: matchedId,
+              count: 0
+            };
+          }
+          playlistsMap[v.parentPlaylistName].count++;
+        }
+      });
+
+      const list = Object.values(playlistsMap).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+
+      if (list.length === 0) {
+        const emptyLi = document.createElement('li');
+        emptyLi.className = 'dropdown-item-cat';
+        emptyLi.style.color = 'var(--text-tertiary)';
+        emptyLi.style.cursor = 'default';
+        emptyLi.textContent = currentLang === 'en' ? 'No playlists imported yet' : 'لا توجد قوائم محفوظة حالياً';
+        menu.appendChild(emptyLi);
+        updatePlaylistsQuickUI();
+        return;
+      }
+
+      list.forEach(pInfo => {
+        const li = document.createElement('li');
+        li.className = 'dropdown-item-cat' + (currentVal === pInfo.name && activeView === 'library' ? ' active' : '');
+        li.style.gap = '8px';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.style.flex = '1';
+        nameSpan.style.overflow = 'hidden';
+        nameSpan.style.textOverflow = 'ellipsis';
+        nameSpan.style.whiteSpace = 'nowrap';
+        nameSpan.textContent = `📁 ${pInfo.name} (${pInfo.count})`;
+        li.appendChild(nameSpan);
+
+        // زر التحديث الصغير 🔄 بجانب كل قائمة
+        const syncBtn = document.createElement('button');
+        syncBtn.className = 'btn btn-secondary';
+        syncBtn.title = currentLang === 'en' ? 'Sync playlist' : 'تحديث القائمة من يوتيوب';
+        syncBtn.textContent = '🔄';
+        syncBtn.style.cssText = 'padding: 0; font-size: 0.72rem; border-radius: 50%; height: 26px; width: 26px; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; margin: 0; border: 1px solid var(--bg-tertiary); flex-shrink: 0;';
+
+        syncBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          menu.classList.remove('show');
+          const token = getValidAccessToken();
+          if (!token) {
+            showToast('⚠️ يرجى تسجيل الدخول بحساب قوقل أولاً لتحديث القائمة.');
+            return;
+          }
+          if (!pInfo.id || pInfo.id.startsWith('manual_') || pInfo.id === 'subscriptions_feed') {
+            showToast('ℹ️ هذه القائمة مستوردة يدوياً ولا ترتبط بقائمة سحابية على يوتيوب.');
+            return;
+          }
+          syncPlaylistById(pInfo.id);
+        });
+
+        li.appendChild(syncBtn);
+
+        li.addEventListener('click', () => {
+          menu.classList.remove('show');
+          selectQuickPlaylist(pInfo.name);
+        });
+
+        menu.appendChild(li);
+      });
+
+      updatePlaylistsQuickUI();
+    }
+
+    // تطبيق اختيار القائمة والانتقال الفوري للمكتبة 👈
+    function selectQuickPlaylist(playlistName) {
+      activeView = 'library';
+      activeSubGroup = '';
+      selectedCategory = '';
+      currentPage = 1;
+
+      const playlistFilter = document.getElementById('playlistFilter');
+      if (playlistFilter) playlistFilter.value = playlistName || '';
+
+      document.querySelectorAll('.bottom-nav-item').forEach(btn => btn.classList.remove('active'));
+      const navLib = document.getElementById('navLibraryBtn');
+      if (navLib) navLib.classList.add('active');
+
+      const classifySubsBtn = document.getElementById('classifySubscriptionsBtn');
+      if (classifySubsBtn) classifySubsBtn.style.display = 'none';
+      const syncSubsBtn = document.getElementById('syncSubscriptionsBtn');
+      if (syncSubsBtn) syncSubsBtn.style.display = 'none';
+
+      updateMenuSelection();
+      applyFiltersAndSort();
+    }
+
+    window.togglePlaylistsQuickMenu = togglePlaylistsQuickMenu;
     // =====================================================================
 // نظام إدارة مجموعات الاشتراكات المخصصة التفاعلي
 // =====================================================================
