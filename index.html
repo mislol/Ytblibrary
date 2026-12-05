@@ -4267,13 +4267,14 @@ Titles:
 ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
   // استخدام محرك الفلاش المحسن لتسريع الأداء وتقليص النفقات
-  const url = `https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key=${geminiKey}`;
+  const url = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent';
   
   try {
     const res = await fetch(url, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiKey
       },
       body: JSON.stringify({
         contents: [{
