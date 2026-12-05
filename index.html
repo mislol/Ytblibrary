@@ -4173,8 +4173,10 @@ async function classifySubscriptionsOnDemand() {
       saveLibraryAndBackup(allVideos);
 
       if (currentImportBatchIdx < activeImportBatches.length) {
-        const alreadyDone = allVideos.length - activeImportBatches.length * 50 + currentImportBatchIdx * 50;
-        globalImportStatus.textContent = `✅ تم تصنيف الدفعة ${currentImportBatchIdx}. المكتمل: ${alreadyDone}/${allVideos.length}. اضغط "متابعة" للدفعة التالية.`;
+        const totalTargets = activeImportBatches.reduce((sum, b) => sum + b.length, 0);
+        const alreadyDone = activeImportBatches.slice(0, currentImportBatchIdx).reduce((sum, b) => sum + b.length, 0);
+        updateProgressBar(totalTargets > 0 ? Math.round((alreadyDone / totalTargets) * 100) : 0);
+        globalImportStatus.textContent = `✅ تم تصنيف الدفعة ${currentImportBatchIdx}. المكتمل: ${alreadyDone}/${totalTargets}. اضغط "متابعة" للدفعة التالية.`;
         logToCloudConsole(`⏸️ تم الوقوف مؤقتاً بعد الدفعة ${currentImportBatchIdx} للتأكد من عدم حظر الاتصال. يرجى الضغط على زر "متابعة التصنيف" على الشاشة للمواصلة.`);
         continueImportBtn.style.display = 'inline-flex';
         continueImportBtn.textContent = `متابعة التصنيف ➡️ (${currentImportBatchIdx + 1}/${activeImportBatches.length})`;
