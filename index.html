@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title data-i18n="appTitle">مكتبة مرئيات يوتيوب الاحترافية الشاملة</title>
   
+  <!-- مكتبة قوقل الحديثة لتسجيل الدخول بالنافذة المنبثقة (GIS) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+
   <!-- خط Cairo من Google Fonts للمظهر العربي الحديث -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -2436,7 +2439,6 @@
 
     // تشغيل وإعداد واجهة التحكم عند تحميل المستند (مصحح ومغلق 100%) 👈
     window.addEventListener('DOMContentLoaded', async () => {
-      handleOAuthHashOnly();
       await loadLibraryData();
       runCloudStartupSync();
 
@@ -4473,7 +4475,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
     }
 
     function handleGoogleSignIn() {
-      logToCloudConsole('🔘 تم الضغط على زر تسجيل دخول قوقل.');
+      logToCloudConsole('🔘 تم الضغط على زر تسجيل دخول قوقل الحديث (GIS).');
       const clientId = googleClientId.value.trim() || localStorage.getItem('user_google_client_id') || '';
       if (!clientId) {
         showToast(t('toastEnterClientIdFirst'));
@@ -4481,71 +4483,78 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         return;
       }
 
+      if (typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) {
+        showToast('⏳ جاري تحميل مكتبة قوقل، حاول مرة أخرى بعد لحظة.');
+        return;
+      }
+
       localStorage.setItem('user_google_client_id', clientId);
 
-      const redirectUri = window.location.origin + window.location.pathname;
-      // نطلب فقط صلاحية يوتيوب لعدم تصادم الصلاحيات وتجنب خطأ الحظر الأمني لقوقل (Error 400) 👈
-      const scope = 'https://www.googleapis.com/auth/youtube';
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${encodeURIComponent(scope)}`;
-      
-      logToCloudConsole('🔐 جاري التوجيه إلى صفحة تسجيل الدخول الرسمية لقوقل...');
-      window.location.href = authUrl;
+      const tokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/drive.file',
+        callback: (tokenResponse) => {
+          if (tokenResponse.error || !tokenResponse.access_token) {
+            logToCloudConsole(`❌ فشل تسجيل الدخول: ${tokenResponse.error || 'لم يتم منح الصلاحية'}`);
+            showToast('❌ لم تكتمل عملية تسجيل الدخول.');
+            return;
+          }
+
+          const expireTime = Date.now() + ((parseInt(tokenResponse.expires_in) || 3600) * 1000);
+          const hasYouTube = google.accounts.oauth2.hasGrantedAllScopes(tokenResponse, 'https://www.googleapis.com/auth/youtube');
+          const hasDrive = google.accounts.oauth2.hasGrantedAllScopes(tokenResponse, 'https://www.googleapis.com/auth/drive.file');
+
+          if (hasYouTube) {
+            sessionStorage.setItem('user_youtube_access_token', tokenResponse.access_token);
+            sessionStorage.setItem('user_youtube_token_expires', expireTime);
+            logToCloudConsole('✅ تم استلام صلاحية يوتيوب بنجاح في الجلسة الآمنة.');
+          }
+
+          if (hasDrive) {
+            sessionStorage.setItem('user_drive_access_token', tokenResponse.access_token);
+            sessionStorage.setItem('user_drive_token_expires', expireTime);
+            logToCloudConsole('✅ تم استلام صلاحية Google Drive بنجاح في الجلسة الآمنة.');
+          }
+
+          showToast(t('toastGoogleSignedIn'));
+          updateAuthUI();
+          runCloudStartupSync();
+        },
+        error_callback: (err) => {
+          logToCloudConsole(`⚠️ تم إلغاء أو تعذر فتح نافذة قوقل: ${err.type || err.message || ''}`);
+        }
+      });
+
+      tokenClient.requestAccessToken();
     }
 
-    // دالة طلب صلاحية قوقل درايف بشكل تدريجي لعدم تصادم الصلاحيات (الموافقة التدريجية) 👈
-    function requestDriveConsentIncremental() {
-      logToCloudConsole('💾 صلاحية Google Drive غير متوفرة. جاري تحويلك للموافقة التدريجية للحصول عليها...');
-      const clientId = googleClientId.value.trim() || localStorage.getItem('user_google_client_id') || '';
-      const redirectUri = window.location.origin + window.location.pathname;
-      const scope = 'https://www.googleapis.com/auth/drive.file';
-      
-      // نرسل include_granted_scopes=true لكي تدمج قوقل صلاحية يوتيوب السابقة مع صلاحية درايف الجديدة في توكن واحد 👈
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${encodeURIComponent(scope)}&include_granted_scopes=true`;
-      
-      window.location.href = authUrl;
-    }
-
-    // تسجيل الخروج وتنظيف الذاكرة المؤقتة للاشتراكات تلقائياً 👈
+    // تسجيل الخروج وإلغاء الصلاحية رسمياً لدى قوقل + تنظيف التخزين 👈
     function handleGoogleSignOut() {
+      const tokenToRevoke = sessionStorage.getItem('user_youtube_access_token') || sessionStorage.getItem('user_drive_access_token');
+      if (tokenToRevoke && typeof google !== 'undefined' && google.accounts && google.accounts.oauth2) {
+        google.accounts.oauth2.revoke(tokenToRevoke, () => {
+          logToCloudConsole('🔐 تم إلغاء صلاحية الجلسة رسمياً لدى خوادم قوقل.');
+        });
+      }
+
+      sessionStorage.removeItem('user_youtube_access_token');
+      sessionStorage.removeItem('user_youtube_token_expires');
+      sessionStorage.removeItem('user_drive_access_token');
+      sessionStorage.removeItem('user_drive_token_expires');
+
+      // تنظيف أي بقايا قديمة من localStorage أيضاً
       localStorage.removeItem('user_youtube_access_token');
       localStorage.removeItem('user_youtube_token_expires');
-      localStorage.removeItem('user_drive_access_token'); // 👈 تنظيف توكن درايف عند الخروج
-      localStorage.removeItem('user_drive_token_expires'); // 👈 تنظيف توكن درايف عند الخروج
+      localStorage.removeItem('user_drive_access_token');
+      localStorage.removeItem('user_drive_token_expires');
       localStorage.removeItem('user_google_drive_file_id');
-      cachedSubscriptionsFeed = []; // تفريغ ذاكرة الاشتراكات المؤقتة تماماً 👈
+
+      cachedSubscriptionsFeed = [];
       AppDB.remove('user_cached_subscriptions_feed').catch(console.error);
-      localStorage.removeItem('user_cached_subscriptions_feed'); // مسح الكاش المستمر من المتصفح عند الخروج 👈
+      localStorage.removeItem('user_cached_subscriptions_feed');
       logToCloudConsole('🔐 تم تسجيل الخروج بنجاح وتم مسح التراخيص المؤقتة.');
       showToast(t('toastSignedOut'));
       updateAuthUI();
-    }
-
-    // استخلاص توكن الدخول من الرابط أولاً قبل تحميل البيانات
-    function handleOAuthHashOnly() {
-      if (window.location.hash) {
-        const hash = window.location.hash.substring(1);
-        const params = new URLSearchParams(hash);
-        const token = params.get('access_token');
-        const expiresIn = params.get('expires_in');
-        const scope = params.get('scope') || ''; // 👈 استخراج الصلاحيات الممنوحة حالياً من قوقل للتحقق
-        
-        if (token) {
-          const expireTime = Date.now() + (parseInt(expiresIn) * 1000);
-          
-          if (scope.includes('auth/drive.file')) {
-            localStorage.setItem('user_drive_access_token', token);
-            localStorage.setItem('user_drive_token_expires', expireTime);
-            logToCloudConsole('✅ تم استقبال وتحديث صلاحية الوصول المخصصة لـ Google Drive بنجاح!');
-          } else {
-            localStorage.setItem('user_youtube_access_token', token);
-            localStorage.setItem('user_youtube_token_expires', expireTime);
-            logToCloudConsole('✅ تم استقبال وتحديث صلاحية يوتيوب بنجاح!');
-          }
-          
-          history.replaceState(null, "", window.location.pathname + window.location.search);
-          showToast(t('toastGoogleSignedIn'));
-        }
-      }
     }
 
     // تشغيل المزامنة السحابية بعد اكتمال قراءة البيانات من IndexedDB
@@ -4558,35 +4567,45 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
       updateAuthUI();
     }
+
     function getValidAccessToken() {
-      const token = localStorage.getItem('user_youtube_access_token');
-      const expires = localStorage.getItem('user_youtube_token_expires');
-      if (token && expires && Date.now() < parseInt(expires)) {
-        return token;
-      }
-      return null;
-    }
-    // دالة مساعدة للتحقق من صلاحية توكن قوقل درايف المستقل 👈
-    function getValidDriveToken() {
-      const token = localStorage.getItem('user_drive_access_token');
-      const expires = localStorage.getItem('user_drive_token_expires');
+      const token = sessionStorage.getItem('user_youtube_access_token');
+      const expires = sessionStorage.getItem('user_youtube_token_expires');
       if (token && expires && Date.now() < parseInt(expires)) {
         return token;
       }
       return null;
     }
 
-    // دالة طلب صلاحية Google Drive بشكل مستقل ومنفصل تماماً لعدم التصادم مع يوتيوب 👈
+    // دالة مساعدة للتحقق من صلاحية توكن قوقل درايف من sessionStorage 👈
+    function getValidDriveToken() {
+      const token = sessionStorage.getItem('user_drive_access_token');
+      const expires = sessionStorage.getItem('user_drive_token_expires');
+      if (token && expires && Date.now() < parseInt(expires)) {
+        return token;
+      }
+      return null;
+    }
+
+    // طلب صلاحية Google Drive عبر النافذة المنبثقة الحديثة بدون مغادرة الصفحة 👈
     function requestDriveConsentDirect() {
-      logToCloudConsole('💾 صلاحية Google Drive غير متوفرة. جاري تحويلك للحصول عليها بشكل منفصل...');
       const clientId = googleClientId.value.trim() || localStorage.getItem('user_google_client_id') || '';
-      const redirectUri = window.location.origin + window.location.pathname;
-      const scope = 'https://www.googleapis.com/auth/drive.file';
-      
-      // نطلب فقط صلاحية درايف وبدون include_granted_scopes لكي لا تقوم قوقل بدمج يوتيوب مع درايف وتمنع التفويض 👈
-      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${encodeURIComponent(scope)}`;
-      
-      window.location.href = authUrl;
+      if (!clientId || typeof google === 'undefined' || !google.accounts || !google.accounts.oauth2) return;
+
+      const driveClient = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'https://www.googleapis.com/auth/drive.file',
+        callback: (tokenResponse) => {
+          if (tokenResponse.error || !tokenResponse.access_token) return;
+          const expireTime = Date.now() + ((parseInt(tokenResponse.expires_in) || 3600) * 1000);
+          sessionStorage.setItem('user_drive_access_token', tokenResponse.access_token);
+          sessionStorage.setItem('user_drive_token_expires', expireTime);
+          logToCloudConsole('✅ تم تحديث صلاحية Google Drive بنجاح!');
+          saveBackupToGoogleDrive();
+        }
+      });
+
+      driveClient.requestAccessToken();
     }
 
   // تحديث الواجهة والتحكم بظهور حاوية الاشتراكات المنسدلة سحابياً 👈
@@ -4613,10 +4632,10 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const ytToken = getValidAccessToken();
       if (!ytToken) return;
 
-      // نتحقق من وجود توكن درايف صالح ومنفصل بالكامل 👈
+      // نتحقق من وجود توكن درايف صالح من sessionStorage 👈
       const driveToken = getValidDriveToken();
       if (!driveToken) {
-        requestDriveConsentDirect();
+        logToCloudConsole('⚠️ صلاحية Google Drive غير مفعّلة أو انتهت؛ أعد الضغط على "دخول قوقل" لتفعيل المزامنة.');
         return;
       }
 
@@ -4694,11 +4713,10 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
     async function loadBackupFromGoogleDrive(token) {
       if (!token) return;
 
-      // نتحقق من وجود توكن درايف صالح ومنفصل عند محاولة القراءة والتنزيل 👈
+      // نتحقق من وجود توكن درايف صالح من sessionStorage 👈
       const driveToken = getValidDriveToken();
       if (!driveToken) {
-        logToCloudConsole('🔍 صلاحية Google Drive مفقودة للقراءة. سيتم طلب الصلاحية بشكل منفصل...');
-        requestDriveConsentDirect();
+        logToCloudConsole('ℹ️ صلاحية Google Drive غير متوفرة حالياً في هذه الجلسة.');
         return;
       }
 
