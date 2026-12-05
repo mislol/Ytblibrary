@@ -6115,7 +6115,7 @@ function renderSubGroupChannelsList() {
   let renderedList = channelsList;
   if (!query && channelsList.length > 100) {
     const selectedSet = new Set(group.channels);
-    renderedList = channelsList.filter(chan => selectedSet.has(chan) || channelsList.indexOf(chan) < 50);
+    renderedList = channelsList.filter((chan, idx) => selectedSet.has(chan) || idx < 50);
   }
 
   renderedList.forEach(chanName => {
