@@ -1192,10 +1192,6 @@
       .bulk-action-bar {
         bottom: 65px !important;
       }
-    }
-
-    /* أضف هذا الكود هنا لتهيئة مظهر الهواتف الذكية */
-    @media (max-width: 768px) {
       .category-selection-area .dropdown-category-container {
         position: static !important;
       }
@@ -2506,16 +2502,10 @@
         categoriesDropdownMenu.classList.toggle('show');
       });
 
-      // إغلاق أي قائمة منسدلة مفتوحة عند النقر على الشاشة في مكان خارجي 👈
+      // إغلاق أي قائمة منسدلة أو قائمة كرت مفتوحة عند النقر على الشاشة في مكان خارجي 👈
       document.addEventListener('click', (e) => {
         if (!pillCategoriesDropdownBtn.contains(e.target) && !categoriesDropdownMenu.contains(e.target)) {
           categoriesDropdownMenu.classList.remove('show');
-        }
-        
-        const syncMenu = document.getElementById('categoriesDropdownMenu');
-        const syncBtn = document.getElementById('pillCategoriesDropdownBtn');
-        if (syncMenu && syncBtn && !syncBtn.contains(e.target) && !syncMenu.contains(e.target)) {
-          syncMenu.classList.remove('show');
         }
 
         const headerSyncMenu = document.getElementById('headerSyncDropdownMenu');
@@ -2535,6 +2525,15 @@
         const subBtn = document.getElementById('pillSubscriptionsDropdownBtn');
         if (subMenu && subBtn && !subBtn.contains(e.target) && !subMenu.contains(e.target)) {
           subMenu.classList.remove('show');
+        }
+
+        // إغلاق قوائم الثلاث نقاط المفتوحة في البطاقات 👈
+        if (!e.target.closest('.card-menu-btn') && !e.target.closest('.card-menu-dropdown')) {
+          document.querySelectorAll('.card-menu-dropdown').forEach(dropdown => {
+            dropdown.style.display = 'none';
+            const card = dropdown.closest('.video-card');
+            if (card) card.style.zIndex = '1';
+          });
         }
       });
 
@@ -2558,19 +2557,7 @@
           });
         });
       }
-
-      // 👈 دمج دالة مستمع نقر عامة وموحدة على المستند لمنع تسريب الذاكرة (Memory Leak Solution)
-      document.addEventListener('click', (e) => {
-        // إذا لم يكن النقر داخل زر القائمة أو القائمة المنسدلة نفسها، نقوم بإغلاق كل القوائم المفتوحة برمجياً
-        if (!e.target.closest('.card-menu-btn') && !e.target.closest('.card-menu-dropdown')) {
-          document.querySelectorAll('.card-menu-dropdown').forEach(dropdown => {
-            dropdown.style.display = 'none';
-            const card = dropdown.closest('.video-card');
-            if (card) card.style.zIndex = '1';
-          });
-        }
-      });
-    }); // 👈 قوس نهاية الحدث المغلق بشكل سليم 100% وبدون تكرار
+    }); // 👈 قوس نهاية الحدث المغلق بشكل سليم 100% وبدون تكرار 
     // دالة التحكم في فتح قائمة التحديث المنسدلة في الشريط العلوي
     function toggleSyncDropdown(e) {
       e.stopPropagation();
