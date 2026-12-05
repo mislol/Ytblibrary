@@ -6156,7 +6156,7 @@ function renderSubGroupsPills() {
   if (!wrapper) return;
 
   // المجموعات تظهر فقط في تبويب الاشتراكات / الشورتس / الأرشيف
-  if (activeView === 'subscriptions' || activeView === 'shorts' || activeView === 'archive') {
+  if (activeView === 'subscriptions' || activeView === 'shorts' || activeView.startsWith('archive')) {
     wrapper.style.display = 'flex';
   } else {
     wrapper.style.display = 'none';
