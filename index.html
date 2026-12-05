@@ -3970,6 +3970,8 @@ async function classifySubscriptionsOnDemand() {
       if (targets.length === 0) {
         if (geminiKey && autoClassifyEnabled) {
           await runGeminiClassification(importedList, geminiKey);
+        } else if (getValidAccessToken()) {
+          saveBackupToGoogleDrive();
         }
         return;
       }
@@ -5191,6 +5193,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
       localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
       initApp();
+      if (getValidAccessToken()) saveBackupToGoogleDrive();
     }
 
     // دالة حذف فيديو واحد محدثة ومغلقة بالأقواس برمجياً بشكل سليم 100% 👈
