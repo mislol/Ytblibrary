@@ -2236,61 +2236,107 @@
 
     // قاعدة بيانات مستقلة لحفظ تصنيفات الاشتراكات بشكل دائم ومنع ضياعها
     let subscriptionsDb = {};
+    let subscribedChannelsList = [];
 
-    // 🛡️ دالة حفظ آمنة لأرشيف الاشتراكات: تمنع ضياع التصنيفات/الفيديوهات الجديدة بصمت
-    // عند امتلاء مساحة localStorage (وهو السبب الشائع لاختفاء البيانات بعد الـ refresh).
-    // في حال فشل الحفظ بسبب امتلاء المساحة (QuotaExceededError)، تقوم تلقائياً بحذف
-    // أقدم السجلات تدريجياً وإعادة المحاولة، وتنبّه المستخدم بوضوح بدل الفشل الصامت.
-    function saveSubscriptionsDbToStorage() {
-      const attemptSave = () => {
-        localStorage.setItem('user_youtube_subscriptions_db', JSON.stringify(subscriptionsDb));
-      };
-
-      try {
-        attemptSave();
-        return true;
-      } catch (e) {
-        console.error('فشل حفظ أرشيف الاشتراكات محلياً:', e);
-
-        // محاولة تحرير مساحة تلقائياً بحذف أقدم 10% من السجلات (الأقل حداثة) ثم إعادة المحاولة
-        try {
-          const entries = Object.entries(subscriptionsDb);
-          if (entries.length > 50) {
-            entries.sort((a, b) => (a[1]?.publishedAt || 0) - (b[1]?.publishedAt || 0));
-            const removeCount = Math.max(1, Math.floor(entries.length * 0.1));
-            for (let i = 0; i < removeCount; i++) {
-              delete subscriptionsDb[entries[i][0]];
+    // =====================================================================
+    // محرك قاعدة البيانات الكبيرة (IndexedDB) لتخزين آلاف الفيديوهات بلا حد الـ 5MB
+    // =====================================================================
+    const AppDB = {
+      dbName: 'YouTubeLibraryDB',
+      storeName: 'app_data',
+      _dbPromise: null,
+      open() {
+        if (this._dbPromise) return this._dbPromise;
+        this._dbPromise = new Promise((resolve, reject) => {
+          const req = indexedDB.open(this.dbName, 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains(this.storeName)) {
+              req.result.createObjectStore(this.storeName);
             }
-            attemptSave();
-            if (typeof showToast === 'function') {
-              showToast(`⚠️ مساحة التخزين المحلية ممتلئة! تم حذف ${removeCount} من أقدم عناصر الأرشيف تلقائياً لإفساح المجال وحفظ بياناتك الجديدة. يُنصح بمزامنة أرشيفك مع Google Drive.`);
-            }
-            return true;
-          }
-        } catch (e2) {
-          console.error('فشلت حتى محاولة تحرير المساحة تلقائياً:', e2);
-        }
-
-        // إن فشلت حتى محاولة التحرير التلقائي، نحذر المستخدم صراحةً بدل الصمت
-        if (typeof showToast === 'function') {
-          showToast('❌ فشل حفظ الأرشيف! مساحة التخزين المحلية ممتلئة بالكامل. آخر تعديل لن يُحفظ بعد تحديث الصفحة إلا إذا فرغت مساحة أو رفعت نسخة لـ Google Drive.');
-        }
-        return false;
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        return this._dbPromise;
+      },
+      async get(key) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readonly');
+          const req = tx.objectStore(this.storeName).get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      },
+      async set(key, value) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readwrite');
+          tx.objectStore(this.storeName).put(value, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      },
+      async remove(key) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readwrite');
+          tx.objectStore(this.storeName).delete(key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
       }
+    };
+
+    // دالة ترحيل تلقائية آمنة: تنقل بياناتك القديمة من localStorage إلى IndexedDB مرة واحدة دون ضياع
+    async function loadOrMigrateFromLocalStorage(key, fallbackValue) {
+      try {
+        const dbVal = await AppDB.get(key);
+        if (dbVal !== undefined) return dbVal;
+      } catch (e) {
+        console.error('IndexedDB read error for', key, e);
+      }
+
+      const lsRaw = localStorage.getItem(key);
+      if (lsRaw) {
+        try {
+          const parsed = JSON.parse(lsRaw);
+          await AppDB.set(key, parsed);
+          localStorage.removeItem(key); // تفريغ مساحة localStorage بعد نجاح النقل
+          return parsed;
+        } catch (e) {
+          console.error('Migration error for', key, e);
+        }
+      }
+      return fallbackValue;
     }
 
-    // 🛡️ نفس الحماية لخلاصة الاشتراكات المؤقتة (لم تكن محمية سابقاً وكانت تفشل بصمت catch(e){})
+    function saveLibraryToStorage() {
+      AppDB.set('user_youtube_library', allVideos).catch(e => {
+        console.error('فشل حفظ المكتبة في IndexedDB:', e);
+        if (typeof showToast === 'function') showToast('❌ تعذّر حفظ المكتبة في قاعدة البيانات.');
+      });
+    }
+
+    function saveSubscriptionsDbToStorage() {
+      AppDB.set('user_youtube_subscriptions_db', subscriptionsDb).catch(e => {
+        console.error('فشل حفظ أرشيف الاشتراكات في IndexedDB:', e);
+        if (typeof showToast === 'function') showToast('❌ تعذّر حفظ أرشيف الاشتراكات.');
+      });
+      return true;
+    }
+
     function saveCachedFeedToStorage() {
-      try {
-        localStorage.setItem('user_cached_subscriptions_feed', JSON.stringify(cachedSubscriptionsFeed));
-        return true;
-      } catch (e) {
-        console.error('فشل حفظ خلاصة الاشتراكات محلياً:', e);
-        if (typeof showToast === 'function') {
-          showToast('⚠️ تعذّر حفظ خلاصة الاشتراكات المحدّثة محلياً (مساحة التخزين ممتلئة). سوف تختفي هذه التحديثات بعد تحديث الصفحة.');
-        }
-        return false;
-      }
+      AppDB.set('user_cached_subscriptions_feed', cachedSubscriptionsFeed).catch(e => {
+        console.error('فشل حفظ خلاصة الاشتراكات في IndexedDB:', e);
+      });
+      return true;
+    }
+
+    function saveSubscribedChannelsToStorage() {
+      AppDB.set('user_subscribed_channels_list', subscribedChannelsList).catch(e => {
+        console.error('فشل حفظ قائمة القنوات في IndexedDB:', e);
+      });
     }
 
     // متغير لتحديد التبويب النشط حالياً لتوجيه محرك البحث والفلاتر تلقائياً 👈
@@ -2389,9 +2435,10 @@
     const statTotalCategories = document.getElementById('statTotalCategories');
 
     // تشغيل وإعداد واجهة التحكم عند تحميل المستند (مصحح ومغلق 100%) 👈
-    window.addEventListener('DOMContentLoaded', () => {
-      checkOAuthHash();
-      loadLibraryData();
+    window.addEventListener('DOMContentLoaded', async () => {
+      handleOAuthHashOnly();
+      await loadLibraryData();
+      runCloudStartupSync();
 
       searchInput.addEventListener('input', () => { currentPage = 1; applyFiltersAndSort(); });
       categoryFilter.addEventListener('change', (e) => { 
@@ -2640,8 +2687,8 @@
     }
     window.logToCloudConsole = logToCloudConsole;
 
-    // جلب البيانات من الذاكرة المحلية
-    function loadLibraryData() {
+    // جلب البيانات من قاعدة البيانات الكبيرة IndexedDB
+    async function loadLibraryData() {
       const savedGeminiKey = localStorage.getItem('user_gemini_api_key');
       if (savedGeminiKey) geminiApiKey.value = savedGeminiKey;
 
@@ -2671,13 +2718,11 @@
         }
       }
 
-      // استعادة تصنيفات الاشتراكات المحفوظة مسبقاً عند تشغيل التطبيق 👈
-      try {
-        const storedSubs = localStorage.getItem('user_youtube_subscriptions_db');
-        if (storedSubs) subscriptionsDb = JSON.parse(storedSubs);
-      } catch(e) {
-        subscriptionsDb = {};
-      }
+      // استعادة البيانات الضخمة من IndexedDB (مع ترحيل تلقائي لأي بيانات قديمة) 👈
+      subscriptionsDb = await loadOrMigrateFromLocalStorage('user_youtube_subscriptions_db', {});
+      cachedSubscriptionsFeed = await loadOrMigrateFromLocalStorage('user_cached_subscriptions_feed', []);
+      subscribedChannelsList = await loadOrMigrateFromLocalStorage('user_subscribed_channels_list', []);
+
       // استعادة مجموعات الاشتراكات المحفوظة
       try {
         const storedSubGroups = localStorage.getItem('user_subscription_groups');
@@ -2686,31 +2731,21 @@
         subscriptionGroups = {};
       }
 
-
       const storedLayout = localStorage.getItem('user_youtube_layout');
       if (storedLayout) {
         currentLayout = storedLayout;
         updateLayoutUI();
       }
 
-      const stored = localStorage.getItem('user_youtube_library');
-          if (stored) {
-            try {
-              allVideos = JSON.parse(stored);
-            } catch(e) {
-              allVideos = [...defaultData];
-            }
-          } else {
-            allVideos = [...defaultData];
-          }
-          initApp();
+      allVideos = await loadOrMigrateFromLocalStorage('user_youtube_library', [...defaultData]);
+      initApp();
 
-          // 👈 توجيه التطبيق ليفتح مباشرة على تبويب "اشتراكات فيديوهات" عند الإقلاع إذا كان مسجلاً
-          const token = getValidAccessToken();
-          if (token) {
-            switchNavTab('subscriptions');
-          }
-        }
+      // 👈 توجيه التطبيق ليفتح مباشرة على تبويب "اشتراكات فيديوهات" عند الإقلاع إذا كان مسجلاً
+      const token = getValidAccessToken();
+      if (token) {
+        switchNavTab('subscriptions');
+      }
+    }
 
     function initApp() {
       calculateStats();
@@ -3119,7 +3154,7 @@
       const parsed = parseCSVData(text, manualPlaylistId, playlistName);
       if (parsed.length > 0) {
         allVideos = parsed;
-        localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+        saveLibraryToStorage();
         importTextarea.value = '';
         if (csvPlaylistName) csvPlaylistName.value = '';
         importPanel.style.display = 'none';
@@ -3274,12 +3309,6 @@
     }
 // مصفوفة الذاكرة المؤقتة لمنع إعادة الاتصال وتوفير الكوتا السحابية والسرعة الفورية مع استردادها محلياً 👈
     let cachedSubscriptionsFeed = [];
-    try {
-      const savedFeed = localStorage.getItem('user_cached_subscriptions_feed');
-      if (savedFeed) cachedSubscriptionsFeed = JSON.parse(savedFeed);
-    } catch(e) {
-      cachedSubscriptionsFeed = [];
-    }
 
     // دالة جلب وتصفية خلاصة الاشتراكات وتصنيفها بدقة للفيديوهات والشورتس (معدلة لدعم التحكم اليدوي التام بالكوتا) 👈
     async function fetchSubscriptionsFeed(targetType = 'videos', forceUpdate = false) {
@@ -3687,15 +3716,9 @@ async function classifySubscriptionsOnDemand() {
           if (cachedMatch) cachedMatch.category = newCategoryValue;
         });
 
-        // حفظ التحديثات في التخزين الدائم للأرشيف 👈
-        localStorage.setItem('user_youtube_subscriptions_db', JSON.stringify(subscriptionsDb));
-
-        // 👈 حفظ تحديثات الخلاصة النشطة في التخزين المحلي لضمان عدم ضياعها بعد الـ Refresh
-        try {
-          localStorage.setItem('user_cached_subscriptions_feed', JSON.stringify(cachedSubscriptionsFeed));
-        } catch (e) {
-          console.error('Error saving subscriptions feed cache', e);
-        }
+        // حفظ التحديثات في IndexedDB للأرشيف والخلاصة النشطة 👈
+        saveSubscriptionsDbToStorage();
+        saveCachedFeedToStorage();
       }
     } catch (err) {
       console.error(err);
@@ -4490,14 +4513,15 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       localStorage.removeItem('user_drive_token_expires'); // 👈 تنظيف توكن درايف عند الخروج
       localStorage.removeItem('user_google_drive_file_id');
       cachedSubscriptionsFeed = []; // تفريغ ذاكرة الاشتراكات المؤقتة تماماً 👈
+      AppDB.remove('user_cached_subscriptions_feed').catch(console.error);
       localStorage.removeItem('user_cached_subscriptions_feed'); // مسح الكاش المستمر من المتصفح عند الخروج 👈
       logToCloudConsole('🔐 تم تسجيل الخروج بنجاح وتم مسح التراخيص المؤقتة.');
       showToast(t('toastSignedOut'));
       updateAuthUI();
     }
 
-    // تحقق من كود المصادقة بعد إعادة توجيه قوقل
-    function checkOAuthHash() {
+    // استخلاص توكن الدخول من الرابط أولاً قبل تحميل البيانات
+    function handleOAuthHashOnly() {
       if (window.location.hash) {
         const hash = window.location.hash.substring(1);
         const params = new URLSearchParams(hash);
@@ -4508,13 +4532,11 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         if (token) {
           const expireTime = Date.now() + (parseInt(expiresIn) * 1000);
           
-          // التحقق الذكي: إذا كان النطاق يحتوي على درايف، نحفظه كتوكن درايف منفصل ومستقل 👈
           if (scope.includes('auth/drive.file')) {
             localStorage.setItem('user_drive_access_token', token);
             localStorage.setItem('user_drive_token_expires', expireTime);
             logToCloudConsole('✅ تم استقبال وتحديث صلاحية الوصول المخصصة لـ Google Drive بنجاح!');
           } else {
-            // وإلا، فهو توكن يوتيوب الافتراضي
             localStorage.setItem('user_youtube_access_token', token);
             localStorage.setItem('user_youtube_token_expires', expireTime);
             logToCloudConsole('✅ تم استقبال وتحديث صلاحية يوتيوب بنجاح!');
@@ -4524,7 +4546,10 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           showToast(t('toastGoogleSignedIn'));
         }
       }
-      
+    }
+
+    // تشغيل المزامنة السحابية بعد اكتمال قراءة البيانات من IndexedDB
+    function runCloudStartupSync() {
       const token = getValidAccessToken();
       if (token) {
         fetchPersonalPlaylists(token);
@@ -4532,7 +4557,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         fetchAllCloudSubscribedChannels(); // جلب قائمة قنواتك السحابية بالكامل لتصنيف المجموعات 👈
       }
       updateAuthUI();
-      }
+    }
     function getValidAccessToken() {
       const token = localStorage.getItem('user_youtube_access_token');
       const expires = localStorage.getItem('user_youtube_token_expires');
@@ -4705,7 +4730,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
               if (Array.isArray(backupData) && backupData.length > 0) {
                 if (confirm(`تم العثور على نسخة احتياطية سحابية قديمة تحتوي على ${backupData.length} فيديو. هل تود استرجاعها الآن؟`)) {
                   allVideos = backupData;
-                  localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+                  saveLibraryToStorage();
                   initApp();
                   logToCloudConsole('✅ تم استرجاع مكتبة الفيديوهات السابقة بنجاح!');
                   showToast(t('toastLibraryRestored'));
@@ -4738,8 +4763,8 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                     subscriptionsDb = backupData.subscriptionsDb || {};
 
                     // حفظ البيانات بالكامل محلياً على المتصفح الجديد فوراً 👈
-                    localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
-                    localStorage.setItem('user_youtube_subscriptions_db', JSON.stringify(subscriptionsDb));
+                    saveLibraryToStorage();
+                    saveSubscriptionsDbToStorage();
                     localStorage.setItem('user_subscription_groups', JSON.stringify(subscriptionGroups));
                     localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
                     
@@ -4818,7 +4843,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           const data = await res.json();
           video.playlistItemId = data.id;
           
-          localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+          saveLibraryToStorage();
           
           logToCloudConsole(`✅ تم إعادة إضافة الفيديو "${video.title}" سحابياً بنجاح!`);
           showToast(t('toastRestoreToCloudSuccess') || '✅ تم إعادة الفيديو سحابياً ليوتيوب بنجاح!');
@@ -4858,7 +4883,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
 
       allVideos = previousState;
-      localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+      saveLibraryToStorage();
       initApp();
       updateHistoryButtonsUI();
       
@@ -4874,7 +4899,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const nextState = JSON.parse(redoStack.pop());
       
       allVideos = nextState;
-      localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+      saveLibraryToStorage();
       initApp();
       updateHistoryButtonsUI();
       
@@ -4890,7 +4915,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       saveToHistory();
 
       allVideos = videosArray;
-      localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+      saveLibraryToStorage();
       initApp();
       
       const token = getValidAccessToken();
@@ -5113,7 +5138,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
         
         // الحفظ المباشر وتحديث الواجهة لتجنب تكرار استدعاء saveToHistory بشكل خاطئ 👈
-        localStorage.setItem('user_youtube_library', JSON.stringify(allVideos));
+        saveLibraryToStorage();
         initApp();
         
         const token = getValidAccessToken();
@@ -5244,6 +5269,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
     function resetToDefault() {
       if (confirm('هل أنت متأكد من رغبتك في حذف القائمة والعودة للبيانات الافتراضية؟')) {
+        AppDB.remove('user_youtube_library').catch(console.error);
         localStorage.removeItem('user_youtube_library');
         localStorage.removeItem('user_youtube_favorites');
         localStorage.removeItem('user_google_drive_file_id');
@@ -6266,7 +6292,7 @@ function getUniqueSubscribedChannels() {
   const libraryChannels = allVideos.map(v => v.channel).filter(Boolean);
   
   // استدعاء قنوات يوتيوب السحابية المخزنة 👈
-  const cloudChannels = JSON.parse(localStorage.getItem('user_subscribed_channels_list') || '[]');
+  const cloudChannels = subscribedChannelsList || [];
   
   return [...new Set([...archiveChannels, ...tempChannels, ...libraryChannels, ...cloudChannels])].sort();
 }
@@ -6305,7 +6331,8 @@ async function fetchAllCloudSubscribedChannels() {
     }
 
     if (channels.length > 0) {
-      localStorage.setItem('user_subscribed_channels_list', JSON.stringify(channels));
+      subscribedChannelsList = channels;
+      saveSubscribedChannelsToStorage();
       logToCloudConsole(`✅ تم بنجاح جلب ومزامنة ${channels.length} قناة من اشتراكات يوتيوب لتصنيف المجموعات.`);
       
       // تحديث النافذة تلقائياً إن كانت مفتوحة
