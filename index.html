@@ -5364,14 +5364,9 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                            title.includes('#شورت') || 
                            title.includes('#شورتس');
 
-      // 3. تطبيق قاعدة تحديث يوتيوب الجديد:
-      // المقاطع الأقل من دقيقة (60 ثانية) تُعتبر شورتس تلقائياً
-      if (durationSeconds > 0 && durationSeconds <= 60) {
-        return true;
-      }
-
-      // أي فيديو بين دقيقة و 3 دقائق ويحتوي عنوانه على وسم شورتس، يُصنف كـ Short
-      if (durationSeconds > 60 && durationSeconds <= 180 && hasShortsTag) {
+      // 3. أي فيديو حتى 3 دقائق ويحتوي عنوانه على وسم شورتس، يُصنف كـ Short
+      // (تم إلغاء التصنيف بالمدة أقل من دقيقة حتى لا تتحول الفيديوهات العادية القصيرة إلى شورتس)
+      if ((durationSeconds === 0 || durationSeconds <= 180) && hasShortsTag) {
         return true;
       }
 
