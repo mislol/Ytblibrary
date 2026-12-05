@@ -6083,6 +6083,22 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         nameSpan.textContent = `📁 ${pInfo.name} (${pInfo.count})`;
         li.appendChild(nameSpan);
 
+        // زر التصنيف الصغير 🏷️ بجانب زر التحديث 🔄
+        const classifyBtn = document.createElement('button');
+        classifyBtn.className = 'btn btn-secondary';
+        classifyBtn.title = currentLang === 'en' ? 'Classify playlist with AI' : 'تصنيف البلايليست بالذكاء الاصطناعي';
+        classifyBtn.textContent = '🏷️';
+        classifyBtn.style.cssText = 'padding: 0; font-size: 0.72rem; border-radius: 50%; height: 26px; width: 26px; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; margin: 0; border: 1px solid var(--bg-tertiary); flex-shrink: 0;';
+
+        classifyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          menu.classList.remove('show');
+          selectQuickPlaylist(pInfo.name);
+          classifyPlaylistByName(pInfo.name);
+        });
+
+        li.appendChild(classifyBtn);
+
         // زر التحديث الصغير 🔄 بجانب كل قائمة
         const syncBtn = document.createElement('button');
         syncBtn.className = 'btn btn-secondary';
@@ -6139,6 +6155,30 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
       updateMenuSelection();
       applyFiltersAndSort();
+    }
+
+    // تصنيف البلايليست المحددة بالذكاء الاصطناعي 👈
+    function classifyPlaylistByName(playlistName) {
+      const geminiKey = geminiApiKey.value.trim() || localStorage.getItem('user_gemini_api_key') || '';
+      if (!geminiKey) {
+        showToast(t('toastEnterGeminiKeyFirst'));
+        return;
+      }
+      localStorage.setItem('user_gemini_api_key', geminiKey);
+
+      const targets = allVideos.filter(v => {
+        if (v.parentPlaylistName !== playlistName) return false;
+        const videoCats = (v.category || '').split('/').map(c => c.trim());
+        return videoCats.includes('غ-مصنف') || !v.category || v.category === 'غ-مصنف';
+      });
+
+      if (targets.length === 0) {
+        showToast(currentLang === 'en' ? '✅ All videos in this playlist are already categorized!' : '✅ جميع الفيديوهات في هذه البلايليست مصنفة مسبقاً!');
+        return;
+      }
+
+      showToast(t('toastClassifyingVideos', {count: targets.length}));
+      runGeminiClassification(targets, geminiKey);
     }
 
     window.togglePlaylistsQuickMenu = togglePlaylistsQuickMenu;
