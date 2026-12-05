@@ -3614,8 +3614,9 @@ async function classifySubscriptionsOnDemand() {
     
     try {
       const categories = await classifyTitlesWithGemini(titles, geminiKey);
-      if (categories && categories.length === batch.length) {
-        batch.forEach((video, idx) => {
+      if (Array.isArray(categories) && categories.length > 0) {
+        const limit = Math.min(categories.length, batch.length);
+        batch.slice(0, limit).forEach((video, idx) => {
           const vId = extractVideoID(video.url);
           const newCategoryValue = categories[idx];
           
@@ -4143,10 +4144,14 @@ async function classifySubscriptionsOnDemand() {
 
           const categories = await classifyTitlesWithGemini(titles, activeImportGeminiKey);
 
-          if (categories && categories.length === batchVideos.length) {
-            batchVideos.forEach((video, idx) => {
-              video.category = categories[idx];
-            });
+          if (Array.isArray(categories) && categories.length > 0) {
+            const limit = Math.min(categories.length, batchVideos.length);
+            for (let idx = 0; idx < limit; idx++) {
+              batchVideos[idx].category = categories[idx];
+            }
+            for (let idx = limit; idx < batchVideos.length; idx++) {
+              batchVideos[idx].category = batchVideos[idx].category || "غ-مصنف";
+            }
             success = true;
           } else {
             throw { status: 'FAIL', message: 'رد غير متوقع من الذكاء الاصطناعي.' };
@@ -4268,8 +4273,8 @@ If a video is about how things work, or explanation of mechanisms/science/physic
 Titles:
 ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
-  // استخدام محرك الفلاش المحسن لتسريع الأداء وتقليص النفقات
-  const url = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent';
+  // استخدام محرك الفلاش المحسن (نسخة v1beta تدعم فرض صيغة JSON المنظمة)
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
   
   try {
     const res = await fetch(url, {
@@ -4281,7 +4286,16 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       body: JSON.stringify({
         contents: [{
           parts: [{ text: prompt }]
-        }]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "ARRAY",
+            items: {
+              type: "STRING"
+            }
+          }
+        }
       })
     });
 
