@@ -4622,7 +4622,22 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
       logToCloudConsole('💾 جاري محاولة رفع نسخة احتياطية موحدة سحابياً إلى Google Drive...');
       
-      const fileId = localStorage.getItem('user_google_drive_file_id');
+      let fileId = localStorage.getItem('user_google_drive_file_id');
+      if (!fileId) {
+        try {
+          const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=name='yt_library_db.json'+and+trashed=false&orderBy=modifiedTime%20desc&fields=files(id)`, {
+            headers: { 'Authorization': `Bearer ${driveToken}` }
+          });
+          if (searchRes.ok) {
+            const searchData = await searchRes.json();
+            if (searchData.files && searchData.files.length > 0) {
+              fileId = searchData.files[0].id;
+              localStorage.setItem('user_google_drive_file_id', fileId);
+            }
+          }
+        } catch (e) { console.error(e); }
+      }
+
       const boundary = 'xxxxxxxxxx';
       const metadata = {
         name: 'yt_library_db.json',
@@ -4631,14 +4646,15 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
       const syncTime = Date.now(); // 👈 إنشاء ختم زمني موحد وفريد للحفظ الحالي
 
-      // تشكيل حزمة النسخ الاحتياطي الموحد (مزامنة كاملة للمجلدات والمفضلة مع إدراج الوقت) 👈
+      // تشكيل حزمة النسخ الاحتياطي الموحد (مع خلاصة الاشتراكات النشطة أيضاً) 👈
       const backupPayload = {
         version: 2.0,
         timestamp: syncTime, // 👈 دمج الختم الزمني في الملف السحابي لربط الأجهزة
         library: allVideos,
         groups: subscriptionGroups,
         favorites: [...favoriteIds],
-        subscriptionsDb: subscriptionsDb
+        subscriptionsDb: subscriptionsDb,
+        cachedFeed: cachedSubscriptionsFeed
       };
       
       if (fileId) {
@@ -4703,7 +4719,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
 
       logToCloudConsole('🔍 جاري البحث في Google Drive عن نسخة احتياطية سابقة...');
-      const url = `https://www.googleapis.com/drive/v3/files?q=name='yt_library_db.json'+and+trashed=false&fields=files(id,name)`;
+      const url = `https://www.googleapis.com/drive/v3/files?q=name='yt_library_db.json'+and+trashed=false&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)`;
       try {
         const res = await fetch(url, {
           headers: {
@@ -4762,9 +4778,32 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                     favoriteIds = new Set(backupData.favorites || []);
                     subscriptionsDb = backupData.subscriptionsDb || {};
 
+                    // استعادة خلاصة الاشتراكات المباشرة أو بناؤها تلقائياً من أحدث فيديوهات الأرشيف 👈
+                    if (Array.isArray(backupData.cachedFeed) && backupData.cachedFeed.length > 0) {
+                      cachedSubscriptionsFeed = backupData.cachedFeed;
+                    } else {
+                      cachedSubscriptionsFeed = Object.keys(subscriptionsDb)
+                        .map(vId => ({
+                          id: 'sub_' + vId,
+                          title: subscriptionsDb[vId].title,
+                          channel: subscriptionsDb[vId].channel,
+                          thumbnail: subscriptionsDb[vId].thumbnail,
+                          url: subscriptionsDb[vId].url,
+                          parentPlaylistId: subscriptionsDb[vId].parentPlaylistId,
+                          parentPlaylistName: subscriptionsDb[vId].parentPlaylistName,
+                          publishedAt: subscriptionsDb[vId].publishedAt,
+                          duration: subscriptionsDb[vId].duration,
+                          isShort: subscriptionsDb[vId].isShort,
+                          category: subscriptionsDb[vId].category
+                        }))
+                        .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0))
+                        .slice(0, 150);
+                    }
+
                     // حفظ البيانات بالكامل محلياً على المتصفح الجديد فوراً 👈
                     saveLibraryToStorage();
                     saveSubscriptionsDbToStorage();
+                    saveCachedFeedToStorage();
                     localStorage.setItem('user_subscription_groups', JSON.stringify(subscriptionGroups));
                     localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
                     
