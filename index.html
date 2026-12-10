@@ -1751,6 +1751,7 @@
     <div class="bulk-info-side">
       <span style="font-size: 1.1rem;">⚙️ <strong id="bulkSelectedCount">0</strong> <span data-i18n="bulkSelectedSuffix">فيديوهات محددة</span></span>
       <button class="btn btn-secondary" style="font-size:0.8rem; padding: 4px 10px;" onclick="selectAllOnCurrentPage()"><span data-i18n="selectAllOnPage">تحديد الكل بالصفحة</span></button>
+      <button class="btn btn-secondary" style="font-size:0.8rem; padding: 4px 10px;" onclick="selectAllFilteredResults()"><span data-i18n="selectAllResults">تحديد كل النتائج</span></button>
       <button class="btn btn-secondary" style="font-size:0.8rem; padding: 4px 10px;" onclick="deselectAll()"><span data-i18n="deselectAll">إلغاء التحديد</span></button>
     </div>
     <div class="bulk-actions-side">
@@ -1972,6 +1973,7 @@
     "closeBtn": "إغلاق ❌",
     "bulkSelectedSuffix": "فيديوهات محددة",
     "selectAllOnPage": "تحديد الكل بالصفحة",
+    "selectAllResults": "تحديد كل النتائج",
     "deselectAll": "إلغاء التحديد",
     "moveToCategory": "نقل الفئة إلى:",
     "changeSelectedCategory": "تغيير فئة المحدد",
@@ -2145,6 +2147,7 @@
     "closeBtn": "Close ❌",
     "bulkSelectedSuffix": "videos selected",
     "selectAllOnPage": "Select all on page",
+    "selectAllResults": "Select all results",
     "deselectAll": "Deselect all",
     "moveToCategory": "Move category to:",
     "changeSelectedCategory": "Change selected category",
@@ -5356,6 +5359,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
     function toggleBulkEditMode() {
       bulkEditActive = !bulkEditActive;
       selectedVideosSet.clear();
+      updateBulkCountUI();
 
       if (bulkEditActive) {
         bulkEditModeBtn.classList.add('active-gold');
@@ -5374,6 +5378,16 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const currentPageItems = filteredVideos.slice(startIndex, endIndex);
 
       currentPageItems.forEach(video => {
+        selectedVideosSet.add(video.id);
+      });
+
+      updateBulkCountUI();
+      renderGrid();
+    }
+
+    // تحديد كل النتائج المصفاة عبر جميع الصفحات دفعة واحدة 👈
+    function selectAllFilteredResults() {
+      filteredVideos.forEach(video => {
         selectedVideosSet.add(video.id);
       });
 
@@ -5412,45 +5426,130 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const newCat = bulkCategorySelect.value;
       if (!newCat) return;
 
+      let libraryUpdatedCount = 0;
+      let subsUpdatedCount = 0;
+
+      // 1. تعديل فيديوهات المكتبة المحددة
       allVideos.forEach(v => {
         if (selectedVideosSet.has(v.id)) {
           v.category = newCat;
+          libraryUpdatedCount++;
         }
       });
 
-      saveLibraryAndBackup(allVideos);
+      // 2. تعديل فيديوهات الاشتراكات والأرشيف المحددة (المعرفات التي تبدأ بـ sub_)
+      selectedVideosSet.forEach(selId => {
+        const idStr = String(selId);
+        if (idStr.startsWith('sub_')) {
+          const vId = idStr.replace('sub_', '');
+          const filteredMatch = filteredVideos.find(fv => fv.id === selId);
+
+          if (subscriptionsDb[vId]) {
+            subscriptionsDb[vId].category = newCat;
+          } else {
+            subscriptionsDb[vId] = {
+              category: newCat,
+              title: filteredMatch ? filteredMatch.title : 'فيديو غير معروف',
+              channel: filteredMatch ? filteredMatch.channel : 'قناة غير معروفة',
+              thumbnail: filteredMatch ? filteredMatch.thumbnail : `https://img.youtube.com/vi/${vId}/hqdefault.jpg`,
+              url: filteredMatch ? filteredMatch.url : `https://www.youtube.com/watch?v=${vId}`,
+              parentPlaylistId: filteredMatch?.parentPlaylistId || 'subscriptions_feed',
+              parentPlaylistName: filteredMatch?.parentPlaylistName || '🔔 خلاصة الاشتراكات',
+              publishedAt: filteredMatch?.publishedAt || Date.now(),
+              duration: filteredMatch?.duration || '00:00',
+              isShort: filteredMatch?.isShort || false
+            };
+          }
+
+          const cachedMatch = (cachedSubscriptionsFeed || []).find(cv => extractVideoID(cv.url) === vId);
+          if (cachedMatch) cachedMatch.category = newCat;
+          if (filteredMatch) filteredMatch.category = newCat;
+
+          subsUpdatedCount++;
+        }
+      });
+
+      const totalUpdated = libraryUpdatedCount + subsUpdatedCount;
+
+      if (subsUpdatedCount > 0) {
+        categoryDataVersion++;
+        saveSubscriptionsDbToStorage();
+        saveCachedFeedToStorage();
+      }
+
+      if (libraryUpdatedCount > 0) {
+        saveLibraryAndBackup(allVideos);
+      } else if (subsUpdatedCount > 0) {
+        const token = getValidAccessToken();
+        if (token) {
+          saveBackupToGoogleDrive();
+        }
+      }
+
       toggleBulkEditMode();
-      showToast(t('toastBulkCategoryChanged', {count: selectedVideosSet.size, cat: newCat}));
+      showToast(t('toastBulkCategoryChanged', {count: totalUpdated, cat: categoryLabel(newCat)}));
     }
 
-    // دالة الحذف الجماعي (المعدلة برمجياً لحفظ التاريخ قبل التعديل لتدعم التراجع السليم) 👈
+    // دالة الحذف الجماعي (تدعم المكتبة والاشتراكات والأرشيف مع حفظ التاريخ للمكتبة) 👈
     function applyBulkDelete() {
       if (selectedVideosSet.size === 0) {
         showToast(t('toastSelectOneVideoOp'));
         return;
       }
-      if (confirm('هل أنت متأكد من رغبتك في حذف الـ ' + selectedVideosSet.size + ' فيديو المحددة نهائياً من المكتبة؟')) {
-        // حفظ الحالة التاريخية الكاملة في الذاكرة قبل تصفية المصفوفة وحذفها 👈
-        saveToHistory();
+      if (confirm('هل أنت متأكد من رغبتك في حذف الـ ' + selectedVideosSet.size + ' فيديو المحددة؟')) {
+        let deletedLibraryCount = 0;
+        let deletedSubsCount = 0;
 
-        allVideos = allVideos.filter(v => !selectedVideosSet.has(v.id));
-        selectedVideosSet.forEach(id => favoriteIds.delete(id));
-        
+        // 1. حذف فيديوهات المكتبة مع حفظ التاريخ للتراجع
+        const hasLibraryItems = allVideos.some(v => selectedVideosSet.has(v.id));
+        if (hasLibraryItems) {
+          saveToHistory();
+          const beforeLen = allVideos.length;
+          allVideos = allVideos.filter(v => !selectedVideosSet.has(v.id));
+          deletedLibraryCount = beforeLen - allVideos.length;
+        }
+
+        // 2. حذف فيديوهات الاشتراكات والأرشيف المحددة (sub_)
+        const deletedSubVideoIds = new Set();
+        selectedVideosSet.forEach(selId => {
+          const idStr = String(selId);
+          if (idStr.startsWith('sub_')) {
+            const vId = idStr.replace('sub_', '');
+            deletedSubVideoIds.add(vId);
+            if (subscriptionsDb[vId]) {
+              delete subscriptionsDb[vId];
+            }
+            deletedSubsCount++;
+          }
+          favoriteIds.delete(selId);
+        });
+
+        if (deletedSubsCount > 0) {
+          cachedSubscriptionsFeed = (cachedSubscriptionsFeed || []).filter(cv => !deletedSubVideoIds.has(extractVideoID(cv.url)));
+          filteredVideos = filteredVideos.filter(fv => !selectedVideosSet.has(fv.id));
+          categoryDataVersion++;
+          saveSubscriptionsDbToStorage();
+          saveCachedFeedToStorage();
+        }
+
         localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
-        
-        // الحفظ المباشر وتحديث الواجهة لتجنب تكرار استدعاء saveToHistory بشكل خاطئ 👈
-        saveLibraryToStorage();
-        initApp();
-        
+
+        if (deletedLibraryCount > 0) {
+          saveLibraryToStorage();
+          initApp();
+        } else if (deletedSubsCount > 0) {
+          calculateStats();
+        }
+
         const token = getValidAccessToken();
-        if (token) {
+        if (token && (deletedLibraryCount > 0 || deletedSubsCount > 0)) {
           saveBackupToGoogleDrive();
         }
 
         toggleBulkEditMode();
         showToast(t('toastSelectedVideosDeleted'));
       }
-    } // 👈 قوس نهاية الدالة المغلق بنجاح
+    } // 👈 قوس نهاية الدالة المغلق بنجاح       
 
     function changeVideoCategory(id, newCategory) {
       const idStr = String(id);
