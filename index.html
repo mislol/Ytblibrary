@@ -444,6 +444,48 @@
       color: #fff;
     }
 
+    #pillSubscriptionsDropdownBtn.active {
+      color: #ffffff !important;
+    }
+
+    .cat-reorder-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--bg-tertiary);
+      margin-bottom: 4px;
+      position: sticky;
+      top: -8px;
+      background-color: var(--bg-secondary);
+      z-index: 2;
+    }
+
+    .cat-move-actions {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .cat-move-btn {
+      background-color: var(--bg-primary);
+      border: 1px solid var(--bg-tertiary);
+      color: var(--text-primary);
+      border-radius: 8px;
+      width: 30px;
+      height: 30px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.85rem;
+    }
+
+    .cat-move-btn:disabled {
+      opacity: 0.25;
+      cursor: not-allowed;
+    }
+
     .categories-dropdown-menu {
       position: absolute;
       top: calc(100% + 6px);
@@ -1103,7 +1145,7 @@
       justify-content: center;
       font-size: 1.1rem;
       box-shadow: var(--card-shadow);
-      z-index: 998; /* يظهر فوق المحتوى وتحت رسائل التنبيه */
+      z-index: 140; /* يظهر فوق الكروت وتحت القوائم المنسدلة والتنبيهات */
       opacity: 0;
       visibility: hidden;
       transition: opacity 0.3s ease, visibility 0.3s ease, transform 0.2s ease, background-color var(--transition-speed);
@@ -1842,6 +1884,9 @@
     "statCategories": "عدد التصنيفات",
     "pillAll": "الكل",
     "pillCategories": "التصنيفات",
+    "reorderCatsBtn": "⇅ ترتيب القائمة",
+    "doneReorderCatsBtn": "✅ تم (حفظ الترتيب)",
+    "toastCatOrderSaved": "✅ تم حفظ ترتيب التصنيفات!",
     "pillCategoriesFavorites": "التصنيفات: المفضلة ⭐",
     "pillCategoriesDuplicates": "التصنيفات: المكرر ⚠️",
     "favoritesLabel": "المفضلة ⭐️",
@@ -2012,6 +2057,9 @@
     "statCategories": "Categories",
     "pillAll": "All",
     "pillCategories": "Categories",
+    "reorderCatsBtn": "⇅ Reorder list",
+    "doneReorderCatsBtn": "✅ Done (Save order)",
+    "toastCatOrderSaved": "✅ Category order saved!",
     "pillCategoriesFavorites": "Categories: Favorites ⭐",
     "pillCategoriesDuplicates": "Categories: Duplicates ⚠️",
     "favoritesLabel": "Favorites ⭐️",
@@ -2353,6 +2401,11 @@
     let currentPage = 1;
     const itemsPerPage = 50;
     let selectedCategory = '';
+    let customCategoryOrder = [];
+    let isCategoryReorderMode = false;
+    let categoryOrderDirty = false;
+    let categoryDataVersion = 0;
+    let lastCategoryMenuSignature = '';
     let currentLayout = 'grid'; 
     let playlistNamesMap = {};
 
@@ -2595,6 +2648,9 @@
       document.addEventListener('click', (e) => {
         if (!pillCategoriesDropdownBtn.contains(e.target) && !categoriesDropdownMenu.contains(e.target)) {
           categoriesDropdownMenu.classList.remove('show');
+          if (isCategoryReorderMode) {
+            finishCategoryReorderMode();
+          }
         }
 
         const headerSyncMenu = document.getElementById('headerSyncDropdownMenu');
@@ -2731,6 +2787,14 @@
         subscriptionGroups = {};
       }
 
+      // استعادة الترتيب اليدوي للتصنيفات
+      try {
+        const storedCatOrder = localStorage.getItem('user_custom_category_order');
+        if (storedCatOrder) customCategoryOrder = JSON.parse(storedCatOrder);
+      } catch(e) {
+        customCategoryOrder = [];
+      }
+
       const storedLayout = localStorage.getItem('user_youtube_layout');
       if (storedLayout) {
         currentLayout = storedLayout;
@@ -2773,45 +2837,156 @@
       statTotalCategories.textContent = categories.size;
     }
 
-    // دالة تعبئة وتحديث القوائم المنسدلة مع ميزة حفظ الحالة الذكية لعدم الخروج من القوائم عند التعديل
+    // دالة ذكية تستخرج الفيديوهات الخاصة بالقسم النشط حالياً (مكتبة، اشتراكات، شورتس، أرشيف، أو بلايليست) 👈
+    function getActiveViewVideos() {
+      let list = [];
+      if (activeView === 'subscriptions' || activeView === 'shorts') {
+        list = (cachedSubscriptionsFeed || []).filter(v => {
+          const isShort = checkVideoIfShort(v);
+          return activeView === 'shorts' ? isShort : !isShort;
+        });
+      } else if (activeView.startsWith('archive')) {
+        list = Object.keys(subscriptionsDb).map(vId => ({
+          id: 'sub_' + vId,
+          title: subscriptionsDb[vId].title,
+          channel: subscriptionsDb[vId].channel,
+          thumbnail: subscriptionsDb[vId].thumbnail,
+          url: subscriptionsDb[vId].url,
+          parentPlaylistId: subscriptionsDb[vId].parentPlaylistId,
+          parentPlaylistName: subscriptionsDb[vId].parentPlaylistName,
+          publishedAt: subscriptionsDb[vId].publishedAt,
+          duration: subscriptionsDb[vId].duration,
+          isShort: subscriptionsDb[vId].isShort,
+          category: subscriptionsDb[vId].category
+        })).filter(v => {
+          const isShort = checkVideoIfShort(v);
+          if (activeView === 'archive_videos') return !isShort;
+          if (activeView === 'archive_shorts') return isShort;
+          return true;
+        });
+        list.sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+      } else {
+        const playlistFilter = document.getElementById('playlistFilter');
+        const plVal = playlistFilter ? playlistFilter.value : '';
+        list = plVal ? allVideos.filter(v => v.parentPlaylistName === plVal) : allVideos;
+      }
+
+      if (activeSubGroup && (activeView === 'subscriptions' || activeView === 'shorts' || activeView.startsWith('archive'))) {
+        const allowedChannels = subscriptionGroups[activeSubGroup]?.channels || [];
+        list = list.filter(v => allowedChannels.includes(v.channel));
+      }
+
+      return list;
+    }
+
+    function getCategoryMenuSignature() {
+      const plVal = document.getElementById('playlistFilter')?.value || '';
+      return `${activeView}|${activeSubGroup}|${plVal}|${categoryDataVersion}|${allVideos.length}|${Object.keys(subscriptionsDb).length}|${cachedSubscriptionsFeed?.length || 0}|${favoriteIds.size}`;
+    }
+
+    // ترتيب التصنيفات حسب الترتيب اليدوي المحفوظ للمستخدم 👈
+    function sortCategoriesByCustomOrder(catList) {
+      const orderMap = {};
+      (customCategoryOrder || []).forEach((c, idx) => { orderMap[c] = idx; });
+      return [...catList].sort((a, b) => {
+        const idxA = (a in orderMap) ? orderMap[a] : Infinity;
+        const idxB = (b in orderMap) ? orderMap[b] : Infinity;
+        if (idxA !== idxB) return idxA - idxB;
+        return a.localeCompare(b, 'ar');
+      });
+    }
+
+    function finishCategoryReorderMode() {
+      isCategoryReorderMode = false;
+      if (categoryOrderDirty) {
+        categoryOrderDirty = false;
+        localStorage.setItem('user_custom_category_order', JSON.stringify(customCategoryOrder));
+        if (getValidAccessToken()) {
+          saveBackupToGoogleDrive();
+        }
+        showToast(t('toastCatOrderSaved'));
+      }
+      renderCategoryMenu();
+      populateDropdownFilters();
+      renderGrid();
+    }
+
+    function moveCategoryOrder(catName, direction, visibleCats) {
+      const allKnown = new Set([...(customCategoryOrder || []), ...visibleCats]);
+      allVideos.forEach(v => {
+        if (v.category) v.category.split('/').map(c => c.trim()).forEach(c => { if (c) allKnown.add(c); });
+      });
+      Object.values(subscriptionsDb).forEach(v => {
+        if (v.category) v.category.split('/').map(c => c.trim()).forEach(c => { if (c) allKnown.add(c); });
+      });
+      customCategoryOrder = sortCategoriesByCustomOrder([...allKnown]);
+
+      const visIdx = visibleCats.indexOf(catName);
+      const targetVisIdx = visIdx + direction;
+      if (visIdx === -1 || targetVisIdx < 0 || targetVisIdx >= visibleCats.length) return;
+
+      const neighborCat = visibleCats[targetVisIdx];
+      const masterIdx = customCategoryOrder.indexOf(catName);
+      customCategoryOrder.splice(masterIdx, 1);
+
+      const newInsertPos = customCategoryOrder.indexOf(neighborCat) + (direction > 0 ? 1 : 0);
+      customCategoryOrder.splice(newInsertPos, 0, catName);
+
+      categoryOrderDirty = true;
+      localStorage.setItem('user_custom_category_order', JSON.stringify(customCategoryOrder));
+      renderCategoryMenu();
+    }
+
+    // دالة تعبئة وتحديث القوائم المنسدلة مع ميزة حفظ الحالة الذكية 👈
     function populateDropdownFilters() {
-      // 1. حفظ الاختيارات الحالية للمستخدم قبل مسح القوائم لتفادي خروجه منها
       const savedCategory = categoryFilter.value;
       const savedChannel = channelFilter.value;
       
       const playlistFilter = document.getElementById('playlistFilter');
       const savedPlaylist = playlistFilter ? playlistFilter.value : '';
 
-      // 2. تصفير وإعادة بناء الخيارات
       categoryFilter.innerHTML = '<option value="">' + t('optAll') + '</option><option value="favorites">' + t('favoritesLabel') + '</option>';
       channelFilter.innerHTML = '<option value="">' + t('optAll') + '</option>';
       bulkCategorySelect.innerHTML = '';
 
-      const allCats = [];
-      allVideos.forEach(v => {
+      const activeSource = getActiveViewVideos();
+      const activeCatSet = new Set();
+      activeSource.forEach(v => {
         if (v.category) {
           v.category.split('/').map(c => c.trim()).forEach(c => {
-            if (c) allCats.push(c);
+            if (c) activeCatSet.add(c);
           });
         }
       });
 
-      const categories = [...new Set(allCats)].sort();
-      const channels = [...new Set(allVideos.map(v => v.channel).filter(Boolean))].sort();
+      const allCatSet = new Set(activeCatSet);
+      allVideos.forEach(v => {
+        if (v.category) {
+          v.category.split('/').map(c => c.trim()).forEach(c => {
+            if (c) allCatSet.add(c);
+          });
+        }
+      });
+
+      const categories = sortCategoriesByCustomOrder([...activeCatSet]);
+      const bulkCategories = sortCategoriesByCustomOrder([...allCatSet]);
+      const channels = [...new Set(activeSource.map(v => v.channel).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
 
       categories.forEach(cat => {
         const opt = document.createElement('option');
         opt.value = cat;
         opt.textContent = categoryLabel(cat);
         categoryFilter.appendChild(opt);
+      });
 
+      bulkCategories.forEach(cat => {
         const optBulk = document.createElement('option');
         optBulk.value = cat;
         optBulk.textContent = categoryLabel(cat);
         bulkCategorySelect.appendChild(optBulk);
       });
 
-      if (!categories.includes('غ-مصنف')) {
+      if (!bulkCategories.includes('غ-مصنف')) {
         const optUncat = document.createElement('option');
         optUncat.value = 'غ-مصنف';
         optUncat.textContent = t('uncategorized');
@@ -2836,11 +3011,9 @@
         });
       }
 
-      // 3. استرجاع الاختيارات المحفوظة فوراً ليبقى المستخدم في نفس القائمة بعد التعديل
-      categoryFilter.value = savedCategory;
-      channelFilter.value = savedChannel;
+      categoryFilter.value = Array.from(categoryFilter.options).some(opt => opt.value === savedCategory) ? savedCategory : '';
+      channelFilter.value = Array.from(channelFilter.options).some(opt => opt.value === savedChannel) ? savedChannel : '';
       if (playlistFilter) {
-        // نتحقق أولاً ما إذا كانت القائمة المحفوظة لا تزال موجودة في الخيارات المتاحة
         const hasPlaylist = Array.from(playlistFilter.options).some(opt => opt.value === savedPlaylist);
         playlistFilter.value = hasPlaylist ? savedPlaylist : '';
       }
@@ -2852,9 +3025,11 @@
 
     function renderCategoryMenu() {
       categoriesDropdownMenu.innerHTML = '';
-      
+      lastCategoryMenuSignature = getCategoryMenuSignature();
+
+      const activeSource = getActiveViewVideos();
       const counts = {};
-      allVideos.forEach(v => {
+      activeSource.forEach(v => {
         if (v.category) {
           const cats = v.category.split('/').map(c => c.trim());
           cats.forEach(c => {
@@ -2863,42 +3038,122 @@
         }
       });
 
-      const dupCountsForBadge = getDuplicateCounts();
-      let totalDupsCount = 0;
-      allVideos.forEach(v => {
+      const activeDupCounts = {};
+      activeSource.forEach(v => {
         const vId = extractVideoID(v.url);
-        if (vId && dupCountsForBadge[vId] > 1) {
+        if (vId && vId !== 'default') {
+          activeDupCounts[vId] = (activeDupCounts[vId] || 0) + 1;
+        }
+      });
+      let totalDupsCount = 0;
+      activeSource.forEach(v => {
+        const vId = extractVideoID(v.url);
+        if (vId && activeDupCounts[vId] > 1) {
           totalDupsCount++;
         }
       });
 
+      const activeFavCount = activeSource.filter(v => favoriteIds.has(v.id)).length;
       pillAllBadge.textContent = allVideos.length;
 
-      const favItem = document.createElement('li');
-      favItem.className = 'dropdown-item-cat';
-      favItem.style.color = 'var(--gold-color)';
-      favItem.dataset.category = 'favorites';
-      if (selectedCategory === 'favorites') favItem.classList.add('active');
-      favItem.innerHTML = `<span>${t('favoritesLabel')}</span> <span class="category-badge">${favoriteIds.size}</span>`;
-      favItem.addEventListener('click', () => selectCategoryFromMenu('favorites'));
-      categoriesDropdownMenu.appendChild(favItem);
+      // شريط التحكم بالترتيب اليدوي في أعلى القائمة 👈
+      const headerLi = document.createElement('li');
+      headerLi.className = 'cat-reorder-header';
+      const reorderBtn = document.createElement('button');
+      reorderBtn.className = isCategoryReorderMode ? 'btn btn-gold' : 'btn btn-secondary';
+      reorderBtn.style.cssText = 'width: 100%; padding: 6px 12px; font-size: 0.78rem;';
+      reorderBtn.textContent = isCategoryReorderMode ? t('doneReorderCatsBtn') : t('reorderCatsBtn');
+      reorderBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isCategoryReorderMode) {
+          finishCategoryReorderMode();
+        } else {
+          isCategoryReorderMode = true;
+          renderCategoryMenu();
+        }
+      });
+      headerLi.appendChild(reorderBtn);
+      categoriesDropdownMenu.appendChild(headerLi);
 
-      const dupItem = document.createElement('li');
-      dupItem.className = 'dropdown-item-cat';
-      dupItem.style.color = 'var(--danger-color)';
-      dupItem.dataset.category = 'duplicates_only';
-      if (selectedCategory === 'duplicates_only') dupItem.classList.add('active');
-      dupItem.innerHTML = `<span>${t('duplicatesLabel')}</span> <span class="category-badge" style="background-color: var(--danger-color); color: #fff;">${totalDupsCount}</span>`;
-      dupItem.addEventListener('click', () => selectCategoryFromMenu('duplicates_only'));
-      categoriesDropdownMenu.appendChild(dupItem);
+      if (!isCategoryReorderMode) {
+        const favItem = document.createElement('li');
+        favItem.className = 'dropdown-item-cat';
+        favItem.style.color = 'var(--gold-color)';
+        favItem.dataset.category = 'favorites';
+        if (selectedCategory === 'favorites') favItem.classList.add('active');
+        const favText = document.createElement('span');
+        favText.textContent = t('favoritesLabel');
+        const favBadge = document.createElement('span');
+        favBadge.className = 'category-badge';
+        favBadge.textContent = activeFavCount;
+        favItem.appendChild(favText);
+        favItem.appendChild(favBadge);
+        favItem.addEventListener('click', () => selectCategoryFromMenu('favorites'));
+        categoriesDropdownMenu.appendChild(favItem);
 
-      Object.keys(counts).sort().forEach(cat => {
+        const dupItem = document.createElement('li');
+        dupItem.className = 'dropdown-item-cat';
+        dupItem.style.color = 'var(--danger-color)';
+        dupItem.dataset.category = 'duplicates_only';
+        if (selectedCategory === 'duplicates_only') dupItem.classList.add('active');
+        const dupText = document.createElement('span');
+        dupText.textContent = t('duplicatesLabel');
+        const dupBadge = document.createElement('span');
+        dupBadge.className = 'category-badge';
+        dupBadge.style.cssText = 'background-color: var(--danger-color); color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 0.75rem;';
+        dupBadge.textContent = totalDupsCount;
+        dupItem.appendChild(dupText);
+        dupItem.appendChild(dupBadge);
+        dupItem.addEventListener('click', () => selectCategoryFromMenu('duplicates_only'));
+        categoriesDropdownMenu.appendChild(dupItem);
+      }
+
+      const orderedCats = sortCategoriesByCustomOrder(Object.keys(counts));
+      orderedCats.forEach((cat, idx) => {
         const item = document.createElement('li');
         item.className = 'dropdown-item-cat';
         item.dataset.category = cat;
-        if (selectedCategory === cat) item.classList.add('active');
-        item.innerHTML = `<span>${categoryLabel(cat)}</span> <span class="category-badge" style="background-color:var(--bg-primary); padding:2px 8px; border-radius:10px; font-size:0.75rem;">${counts[cat]}</span>`;
-        item.addEventListener('click', () => selectCategoryFromMenu(cat));
+        if (!isCategoryReorderMode && selectedCategory === cat) item.classList.add('active');
+
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = categoryLabel(cat);
+        item.appendChild(labelSpan);
+
+        if (isCategoryReorderMode) {
+          item.style.cursor = 'default';
+          const actions = document.createElement('div');
+          actions.className = 'cat-move-actions';
+
+          const upBtn = document.createElement('button');
+          upBtn.className = 'cat-move-btn';
+          upBtn.textContent = '⬆️';
+          upBtn.disabled = idx === 0;
+          upBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            moveCategoryOrder(cat, -1, orderedCats);
+          });
+
+          const downBtn = document.createElement('button');
+          downBtn.className = 'cat-move-btn';
+          downBtn.textContent = '⬇️';
+          downBtn.disabled = idx === orderedCats.length - 1;
+          downBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            moveCategoryOrder(cat, 1, orderedCats);
+          });
+
+          actions.appendChild(upBtn);
+          actions.appendChild(downBtn);
+          item.appendChild(actions);
+        } else {
+          const badge = document.createElement('span');
+          badge.className = 'category-badge';
+          badge.style.cssText = 'background-color:var(--bg-primary); padding:2px 8px; border-radius:10px; font-size:0.75rem;';
+          badge.textContent = counts[cat];
+          item.appendChild(badge);
+          item.addEventListener('click', () => selectCategoryFromMenu(cat));
+        }
+
         categoriesDropdownMenu.appendChild(item);
       });
     }
@@ -3729,6 +3984,7 @@ async function classifySubscriptionsOnDemand() {
     updateProgressBar(percent);
   }
 
+  categoryDataVersion++;
   globalImportStatusContainer.style.display = 'none';
   showToast('✅ تم بنجاح تصنيف أحدث فيديوهات الاشتراكات وحفظها بشكل دائم!');
   renderGrid();
@@ -3760,10 +4016,11 @@ async function classifySubscriptionsOnDemand() {
       else if (tabName === 'subscriptions') {
         const btn = document.getElementById('navSubsBtn');
         if (btn) btn.classList.add('active');
+        selectedCategory = '';
         
         // فتح الفيديوهات الطويلة في الاشتراكات كخيار افتراضي ذكي
         fetchSubscriptionsFeed('videos');
-      } 
+      }
       else if (tabName === 'favorites') {
         const btn = document.getElementById('navFavsBtn');
         if (btn) btn.classList.add('active');
@@ -4653,6 +4910,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         library: allVideos,
         groups: subscriptionGroups,
         favorites: [...favoriteIds],
+        categoryOrder: customCategoryOrder,
         subscriptionsDb: subscriptionsDb,
         cachedFeed: cachedSubscriptionsFeed
       };
@@ -4804,6 +5062,10 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                     saveLibraryToStorage();
                     saveSubscriptionsDbToStorage();
                     saveCachedFeedToStorage();
+                    if (Array.isArray(backupData.categoryOrder)) {
+                      customCategoryOrder = backupData.categoryOrder;
+                      localStorage.setItem('user_custom_category_order', JSON.stringify(customCategoryOrder));
+                    }
                     localStorage.setItem('user_subscription_groups', JSON.stringify(subscriptionGroups));
                     localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
                     
@@ -5234,6 +5496,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           saveBackupToGoogleDrive();
         }
 
+        categoryDataVersion++;
         showToast(t('toastCategoryChanged', {cat: newCategory}));
         renderGrid(); // إعادة رندرة الشبكة لعكس التغيير فوراُ في الواجهة
       } else {
@@ -5579,6 +5842,11 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
     }
 
     function renderGrid() {
+      // تحديث أرقام التصنيفات والقوائم تلقائياً كلما تغيّر التبويب أو المجموعة أو الفيديوهات 👈
+      if (getCategoryMenuSignature() !== lastCategoryMenuSignature) {
+        populateDropdownFilters();
+        renderCategoryMenu();
+      }
       renderSubGroupsPills();
       videosGrid.innerHTML = '';
 
@@ -5592,15 +5860,14 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const endIndex = startIndex + itemsPerPage;
       const paginatedItems = filteredVideos.slice(startIndex, endIndex);
 
-      const activeCategories = [];
+      const catSet = new Set();
       allVideos.forEach(v => {
-        if (v.category) {
-          v.category.split('/').map(c => c.trim()).forEach(c => {
-            if (c && !activeCategories.includes(c)) activeCategories.push(c);
-          });
-        }
+        if (v.category) v.category.split('/').map(c => c.trim()).forEach(c => { if (c) catSet.add(c); });
       });
-      activeCategories.sort();
+      Object.values(subscriptionsDb).forEach(v => {
+        if (v.category) v.category.split('/').map(c => c.trim()).forEach(c => { if (c) catSet.add(c); });
+      });
+      const activeCategories = sortCategoriesByCustomOrder([...catSet]);
       const dupCounts = getDuplicateCounts();
 
       // نبني كل الكروت في DocumentFragment واحد بدل إلحاقها واحدة واحدة بالـ DOM،
