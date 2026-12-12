@@ -3636,19 +3636,17 @@
 
         logToCloudConsole(`📁 تم العثور على ${subsData.items.length} قناة مشترك بها. جاري استخراج آخر الفيديوهات المرفوعة...`);
 
-        // مجموعة لتخزين معرفات مقاطع الشورتس الرسمية المكتشفة من قائمة UUSH 👈
-        const shortsIds = new Set();
+        // مصفوفة لتخزين معرفات مقاطع الشورتس المكتشفة من يوتيوب لجميع قنوات الاشتراكات 👈
+        const shortsIds = [];
 
-        // جلب آخر 15 فيديو من المرفوعات + آخر 10 شورتس مستقلين لكل قناة بالتوازي 👈
+        // جلب آخر 5 فيديوهات من المرفوعات لكل قناة بالتوازي
         const promises = subsData.items.map(async (item) => {
           const channelId = item.snippet.resourceId.channelId;
           const uploadsPlaylistId = 'UU' + channelId.substring(2);
-          const playlistItemsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${uploadsPlaylistId}&maxResults=15`;
+          const playlistItemsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${uploadsPlaylistId}&maxResults=10`;
           // إعداد رابط قائمة الشورتس الرسمية لنفس القناة 👈
           const shortsPlaylistId = 'UUSH' + channelId.substring(2);
-          const shortsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${shortsPlaylistId}&maxResults=10`;
-
-          const combinedItems = [];
+          const shortsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${shortsPlaylistId}&maxResults=25`;
 
           try {
             // تنفيذ طلبي جلب المرفوعات العامة والشورتس بالتوازي لسرعة فائقة 👈
@@ -3657,28 +3655,25 @@
               fetch(shortsUrl, { headers: { 'Authorization': `Bearer ${token}` } }).catch(() => null) // تجاهل أخطاء عدم دعم القناة للشورتس (404)
             ]);
 
-            // الاحتفاظ بفيديوهات الشورتس القادمة من UUSH مباشرة وإضافتها للنتائج 👈
+            // استخراج معرفات مقاطع الشورتس وتخزينها في المصفوفة الموحدة إن وجدت 👈
             if (resShorts && resShorts.ok) {
               const shortsData = await resShorts.json();
               if (shortsData.items) {
                 shortsData.items.forEach(sh => {
                   const sId = sh.snippet?.resourceId?.videoId;
-                  if (sId) shortsIds.add(sId);
-                  combinedItems.push(sh);
+                  if (sId) shortsIds.push(sId);
                 });
               }
             }
 
             if (resUploads && resUploads.ok) {
               const data = await resUploads.json();
-              if (data.items) {
-                combinedItems.push(...data.items);
-              }
+              return data.items || [];
             }
           } catch (e) {
             console.error(e);
           }
-          return combinedItems;
+          return [];
         });
 
         const allChannelsItems = await Promise.all(promises);
@@ -3686,28 +3681,22 @@
         // تعريف وتأمين المتغيرات بشكل سليم لمنع خطأ ReferenceError 👈
         let videoIds = []; // 👈 تم استرجاع تعريف مصفوفة المعرفات هنا بنجاح
         let tempVideos = []; // 👈 تم استرجاع تعريف مصفوفة الفيديوهات هنا بنجاح
-        const seenFeedIds = new Set(); // لمنع تكرار الفيديو إذا ظهر في UU و UUSH معاً 👈
         
         allChannelsItems.flat().forEach(item => {
           const snippet = item.snippet;
           if (snippet && snippet.resourceId && snippet.resourceId.kind === 'youtube#video') {
             const vId = snippet.resourceId.videoId;
-            if (seenFeedIds.has(vId)) return;
-            seenFeedIds.add(vId);
-
             const savedDur = subscriptionsDb[vId]?.duration;
             if ((!savedDur || savedDur === '00:00') && !videoIds.includes(vId)) {
               videoIds.push(vId); // جلب التوقيت للفيديوهات الجديدة أو التي توقيتها 00:00 فقط 👈
             }
 
-            let finalCategory = 'غ-مصنف'; // افتراضي
+            let finalCategory = 'غ-مصنف'; // افتراضيغ-مصنف'; // افتراضي
 
             // إذا كان هذا الفيديو مصنفاً ومحفوظاً مسبقاً في قاعدة البيانات، نسترجع تصنيفه ونحدّث بقية الحقول
             if (subscriptionsDb[vId]) {
               finalCategory = subscriptionsDb[vId].category || 'غ-مصنف';
             }
-
-            const isShortFlag = shortsIds.has(vId);
 
             // تحديث وتغذية السجل دائماً لضمان تصحيح المعلومات والمدد ونوع الفيديو (شورتس أو طويل) للأرشيف 👈
             subscriptionsDb[vId] = {
@@ -3720,7 +3709,7 @@
               parentPlaylistName: '🔔 خلاصة الاشتراكات',
               publishedAt: new Date(snippet.publishedAt).getTime(),
               duration: (subscriptionsDb[vId] && subscriptionsDb[vId].duration && subscriptionsDb[vId].duration !== '00:00') ? subscriptionsDb[vId].duration : '00:00',
-              isShort: isShortFlag // تحديث الحقل السحابي للشورتس دائماً 👈
+              isShort: shortsIds.includes(vId) // تحديث الحقل السحابي للشورتس دائماً 👈
             };
 
             tempVideos.push({
@@ -3733,7 +3722,7 @@
               parentPlaylistName: '🔔 خلاصة الاشتراكات',
               publishedAt: new Date(snippet.publishedAt).getTime(),
               duration: subscriptionsDb[vId].duration, // تمرير المدة المخزنة بدقة
-              isShort: isShortFlag, // الحقل الجديد المضاف في سجل العرض المؤقت 👈
+              isShort: shortsIds.includes(vId), // الحقل الجديد المضاف في سجل العرض المؤقت 👈
               category: finalCategory
             });
           }
