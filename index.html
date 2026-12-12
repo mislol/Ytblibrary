@@ -5077,16 +5077,17 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
       const syncTime = Date.now(); // 👈 إنشاء ختم زمني موحد وفريد للحفظ الحالي
 
-      // تشكيل حزمة النسخ الاحتياطي الموحد (مع خلاصة الاشتراكات النشطة أيضاً) 👈
+      // تشكيل حزمة النسخ الاحتياطي الموحد (مع خلاصة الاشتراكات وعدّاد الكوتا الموحد) 👈
       const backupPayload = {
         version: 2.0,
-        timestamp: syncTime, // 👈 دمج الختم الزمني في الملف السحابي لربط الأجهزة
+        timestamp: syncTime,
         library: allVideos,
         groups: subscriptionGroups,
         favorites: [...favoriteIds],
         categoryOrder: customCategoryOrder,
         subscriptionsDb: subscriptionsDb,
-        cachedFeed: cachedSubscriptionsFeed
+        cachedFeed: cachedSubscriptionsFeed,
+        quotaUsage: getQuotaData()
       };
       
       if (fileId) {
@@ -5095,16 +5096,25 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           const res = await fetch(url, {
             method: 'PATCH',
             headers: {
-              'Authorization': `Bearer ${driveToken}`, // 👈 تم التعديل لاستخدام توكن درايف المخصص المنفصل
+              'Authorization': `Bearer ${driveToken}`,
               'Content-Type': 'application/json'
             },
             body: JSON.stringify(backupPayload)
           });
           if (res.ok) {
-            localStorage.setItem('user_last_sync_time', syncTime); // 👈 تحديث الختم الزمني محلياً عند نجاح الرفع
+            localStorage.setItem('user_last_sync_time', syncTime);
             logToCloudConsole('✅ تم مزامنة مكتبتك ومجلداتك بنجاح على Google Drive!');
+            showToast('☁️ تم حفظ التغييرات على Google Drive!');
           } else {
             const err = await res.json();
+            if (res.status === 401) {
+              localStorage.removeItem('user_drive_access_token');
+              localStorage.removeItem('user_drive_token_expires');
+              showToast('⚠️ انتهت صلاحية Drive؛ اضغط زر "☁️ مزامنة Drive" لتجديدها.');
+            } else {
+              if (res.status === 404) localStorage.removeItem('user_google_drive_file_id');
+              showToast(`⚠️ تعذر الرفع لـ Drive: ${err.error?.message || res.status}`);
+            }
             logToCloudConsole(`❌ فشل المزامنة السحابية: ${err.error?.message || 'غير معروف'}`);
           }
         } catch (e) {
@@ -5119,7 +5129,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           const res = await fetch(url, {
             method: 'POST',
             headers: {
-              'Authorization': `Bearer ${driveToken}`, // 👈 تم التعديل لاستخدام توكن درايف المخصص المنفصل
+              'Authorization': `Bearer ${driveToken}`,
               'Content-Type': `multipart/related; boundary=${boundary}`
             },
             body: body
@@ -5127,8 +5137,9 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           if (res.ok) {
             const data = await res.json();
             localStorage.setItem('user_google_drive_file_id', data.id);
-            localStorage.setItem('user_last_sync_time', syncTime); // 👈 تحديث الختم الزمني محلياً عند نجاح أول رفع
+            localStorage.setItem('user_last_sync_time', syncTime);
             logToCloudConsole('✅ تم إنشاء وحفظ أول نسخة سحابية موحدة بنجاح!');
+            showToast('☁️ تم حفظ التغييرات على Google Drive!');
           } else {
             const err = await res.json();
             logToCloudConsole(`❌ فشل إنشاء ملف النسخة الاحتياطية الموحدة: ${err.error?.message || 'غير معروف'}`);
