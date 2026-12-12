@@ -1496,7 +1496,8 @@
         </div>
 
         <button id="googleSignOutBtn" class="btn btn-secondary" style="display: none;" onclick="handleGoogleSignOut()"><span class="icon">🔓</span> <span data-i18n="signOut">خروج</span></button>
-        <button id="quotaUsageBadge" class="quota-badge-pill" onclick="showQuotaDetailsToast()" title="الاستهلاك التقريبي لكوتا يوتيوب اليوم (من أصل 10,000)">⚡ 0 / 10,000</button>
+       <button id="quotaUsageBadge" class="quota-badge-pill" onclick="showQuotaDetailsToast()" title="الاستهلاك التقريبي لكوتا يوتيوب اليوم (من أصل 10,000)">⚡ 0 / 10,000</button>
+        <button id="manualDriveSyncBtn" class="btn btn-secondary" style="display: none; padding: 6px 12px; font-size: 0.78rem;" onclick="manualSyncFromDrive()" title="جلب أحدث نسخة من Google Drive">☁️ مزامنة Drive</button>
         <button id="bulkEditModeBtn" class="btn btn-secondary" style="color: var(--gold-color);"><span class="icon">⚙️</span> <span data-i18n="bulkEdit">تعديل جماعي</span></button>
 
         <!-- قائمة الأدوات المنسدلة: تجمع استيراد/تحديث التوقيتات/تصدير/مسح بدل تشتيتها كأزرار منفصلة -->
@@ -3866,8 +3867,8 @@
     // دالة استعراض أرشيف الاشتراكات التراكمي والتاريخي محلياً بحسب نوع الفرز (فيديوهات / شورتس / الكل) 👈
     function showSubscriptionsArchive(type = 'all') {
       renderSkeletons();
-      
-      setTimeout(() => {
+      if (window._archiveRenderTimer) clearTimeout(window._archiveRenderTimer);
+      window._archiveRenderTimer = setTimeout(() => {
         // تحويل قاعدة بيانات الاشتراكات التراكمية من كائن (Object) إلى مصفوفة (Array) 👈
         let archiveList = Object.keys(subscriptionsDb).map(vId => {
           return {
@@ -3941,6 +3942,10 @@
     }
     // دالة تصفية وفصل الفيديوهات عن الشورتس مع تحديث عناوين الزر المنسدل تلقائياً 👈
     function renderFilteredSubscriptions(feedList, targetType) {
+      if (window._archiveRenderTimer) {
+        clearTimeout(window._archiveRenderTimer);
+        window._archiveRenderTimer = null;
+      }
       // تحديد التبويب النشط لتوجيه محرك البحث تلقائياً 👈
       activeView = (targetType === 'shorts') ? 'shorts' : 'subscriptions';
 
@@ -4996,22 +5001,40 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
     }
 
+  async function manualSyncFromDrive() {
+      const token = getValidAccessToken();
+      if (!token) {
+        showToast('⚠️ يرجى تسجيل الدخول بحساب قوقل أولاً.');
+        return;
+      }
+      const driveToken = getValidDriveToken();
+      if (!driveToken) {
+        requestDriveConsentDirect();
+        return;
+      }
+      showToast('☁️ جاري التحقق من أحدث نسخة على Google Drive...');
+      await loadBackupFromGoogleDrive(token, true);
+    }
+
   // تحديث الواجهة والتحكم بظهور حاوية الاشتراكات المنسدلة سحابياً 👈
     function updateAuthUI() {
       const token = getValidAccessToken();
       const syncDropdownGroup = document.getElementById('syncDropdownGroup');
       const subscriptionsDropdownContainer = document.getElementById('subscriptionsDropdownContainer'); // 👈
+      const manualDriveBtn = document.getElementById('manualDriveSyncBtn');
 
       if (token) {
         googleSignInBtn.style.display = 'none';
         googleSignOutBtn.style.display = 'inline-flex';
         if (syncDropdownGroup) syncDropdownGroup.style.display = 'inline-block';
-        if (subscriptionsDropdownContainer) subscriptionsDropdownContainer.style.display = 'inline-block'; // إظهار حاوية الاشتراكات المنسدلة 👈
+        if (subscriptionsDropdownContainer) subscriptionsDropdownContainer.style.display = 'inline-block';
+        if (manualDriveBtn) manualDriveBtn.style.display = 'inline-flex';
       } else {
         googleSignInBtn.style.display = 'inline-flex';
         googleSignOutBtn.style.display = 'none';
         if (syncDropdownGroup) syncDropdownGroup.style.display = 'none';
-        if (subscriptionsDropdownContainer) subscriptionsDropdownContainer.style.display = 'none'; // إخفاء حاوية الاشتراكات المنسدلة 👈
+        if (subscriptionsDropdownContainer) subscriptionsDropdownContainer.style.display = 'none';
+        if (manualDriveBtn) manualDriveBtn.style.display = 'none';
       }
       updateQuotaUI();
     }
@@ -5116,10 +5139,9 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         }
       }
     }
-    async function loadBackupFromGoogleDrive(token) {
+    async function loadBackupFromGoogleDrive(token, isManual = false) {
       if (!token) return;
 
-      // نتحقق من وجود توكن درايف صالح ومنفصل عند محاولة القراءة والتنزيل 👈
       const driveToken = getValidDriveToken();
       if (!driveToken) {
         logToCloudConsole('🔍 صلاحية Google Drive مفقودة للقراءة. سيتم طلب الصلاحية بشكل منفصل...');
@@ -5131,106 +5153,129 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const url = `https://www.googleapis.com/drive/v3/files?q=name='yt_library_db.json'+and+trashed=false&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)`;
       try {
         const res = await fetch(url, {
-          headers: {
-            'Authorization': `Bearer ${driveToken}` // 👈 تم التعديل لاستخدام توكن درايف المخصص المنفصل
-          }
+          headers: { 'Authorization': `Bearer ${driveToken}` }
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.files && data.files.length > 0) {
-            const file = data.files[0];
-            localStorage.setItem('user_google_drive_file_id', file.id);
-            logToCloudConsole(`📁 تم العثور على نسخة سحابية للمكتبة. جاري جلب الملف...`);
+        if (!res.ok) {
+          if (res.status === 401) {
+            localStorage.removeItem('user_drive_access_token');
+            localStorage.removeItem('user_drive_token_expires');
+            if (isManual) requestDriveConsentDirect();
+          }
+          return;
+        }
+
+        const data = await res.json();
+        if (!data.files || data.files.length === 0) {
+          if (isManual) showToast('ℹ️ لا توجد نسخة احتياطية محفوظة في Google Drive بعد.');
+          return;
+        }
+
+        const file = data.files[0];
+        localStorage.setItem('user_google_drive_file_id', file.id);
+        logToCloudConsole(`📁 تم العثور على نسخة سحابية للمكتبة. جاري جلب الملف...`);
+        
+        const contentUrl = `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`;
+        const contentRes = await fetch(contentUrl, {
+          headers: { 'Authorization': `Bearer ${driveToken}` }
+        });
+        if (!contentRes.ok) return;
+
+        const backupData = await contentRes.json();
+        
+        if (Array.isArray(backupData) && backupData.length > 0) {
+          if (isManual || confirm(`تم العثور على نسخة احتياطية سحابية قديمة تحتوي على ${backupData.length} فيديو. هل تود استرجاعها الآن؟`)) {
+            allVideos = backupData;
+            saveLibraryToStorage();
+            initApp();
+            logToCloudConsole('✅ تم استرجاع مكتبة الفيديوهات السابقة بنجاح!');
+            showToast(t('toastLibraryRestored'));
+          }
+        } else if (backupData && backupData.library) {
+          const count = backupData.library.length;
+          const cloudTimestamp = backupData.timestamp || 0;
+          const localTimestamp = parseInt(localStorage.getItem('user_last_sync_time') || '0');
+
+          // توحيد عدّاد الكوتا لليوم الحالي حتى لو لم تختلف النسخ 👈
+          if (backupData.quotaUsage && backupData.quotaUsage.date === getQuotaResetDateKey()) {
+            const localQuota = getQuotaData();
+            const mergedUsed = Math.max(localQuota.used || 0, backupData.quotaUsage.used || 0);
+            localStorage.setItem('user_yt_quota_usage', JSON.stringify({
+              date: backupData.quotaUsage.date,
+              used: mergedUsed
+            }));
+            updateQuotaUI();
+          }
+
+          if (cloudTimestamp === localTimestamp && allVideos.length > 0 && cachedSubscriptionsFeed.length > 0) {
+            logToCloudConsole('📊 النسخة السحابية مطابقة تماماً للمكتبة المحلية الحالية.');
+            if (isManual) showToast('✅ جهازك محدّث بالفعل بأحدث نسخة على Google Drive!');
+          } else {
+            const shouldRestoreSilently = (allVideos.length === 0) || (isManual && cloudTimestamp >= localTimestamp);
             
-            const contentUrl = `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`;
-            const contentRes = await fetch(contentUrl, {
-              headers: {
-                'Authorization': `Bearer ${driveToken}` // 👈 تم التعديل لاستخدام توكن درايف المخصص المنفصل
+            let confirmed = false;
+            if (shouldRestoreSilently) {
+              confirmed = true;
+            } else {
+              confirmed = confirm(`تم العثور على نسخة سحابية أحدث تحتوي على ${count} فيديو ومجلداتك وتصنيفاتك، هل تود مزامنة هذا الجهاز معها الآن؟`);
+            }
+
+            if (confirmed) {
+              // إلغاء أي مؤقت متأخر للأرشيف لمنع عودة الشاشة للأرشيف بعد المزامنة 👈
+              if (window._archiveRenderTimer) {
+                clearTimeout(window._archiveRenderTimer);
+                window._archiveRenderTimer = null;
               }
-            });
-            if (contentRes.ok) {
-              const backupData = await contentRes.json();
+
+              allVideos = backupData.library || [];
+              subscriptionGroups = backupData.groups || {};
+              favoriteIds = new Set(backupData.favorites || []);
+              subscriptionsDb = backupData.subscriptionsDb || {};
+
+              if (Array.isArray(backupData.cachedFeed) && backupData.cachedFeed.length > 0) {
+                cachedSubscriptionsFeed = backupData.cachedFeed;
+              } else {
+                cachedSubscriptionsFeed = Object.keys(subscriptionsDb)
+                  .map(vId => ({
+                    id: 'sub_' + vId,
+                    title: subscriptionsDb[vId].title,
+                    channel: subscriptionsDb[vId].channel,
+                    thumbnail: subscriptionsDb[vId].thumbnail,
+                    url: subscriptionsDb[vId].url,
+                    parentPlaylistId: subscriptionsDb[vId].parentPlaylistId,
+                    parentPlaylistName: subscriptionsDb[vId].parentPlaylistName,
+                    publishedAt: subscriptionsDb[vId].publishedAt,
+                    duration: subscriptionsDb[vId].duration,
+                    isShort: subscriptionsDb[vId].isShort,
+                    category: subscriptionsDb[vId].category
+                  }))
+                  .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0))
+                  .slice(0, 200);
+              }
+
+              saveLibraryToStorage();
+              saveSubscriptionsDbToStorage();
+              saveCachedFeedToStorage();
+              if (Array.isArray(backupData.categoryOrder)) {
+                customCategoryOrder = backupData.categoryOrder;
+                localStorage.setItem('user_custom_category_order', JSON.stringify(customCategoryOrder));
+              }
+              localStorage.setItem('user_subscription_groups', JSON.stringify(subscriptionGroups));
+              localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
               
-              // دعم قراءة الصيغة القديمة (مصفوفة فيديوهات فقط) والصيغة الموحدة الجديدة (الفيديوهات والمجلدات والمفضلة)
-              if (Array.isArray(backupData) && backupData.length > 0) {
-                if (confirm(`تم العثور على نسخة احتياطية سحابية قديمة تحتوي على ${backupData.length} فيديو. هل تود استرجاعها الآن؟`)) {
-                  allVideos = backupData;
-                  saveLibraryToStorage();
-                  initApp();
-                  logToCloudConsole('✅ تم استرجاع مكتبة الفيديوهات السابقة بنجاح!');
-                  showToast(t('toastLibraryRestored'));
-                }
-              } else if (backupData && backupData.library) {
-                // استرجاع الصيغة الموحدة الشاملة وتطبيق فحص الختم الزمني الذكي 👈
-                const count = backupData.library.length;
-                const cloudTimestamp = backupData.timestamp || 0;
-                const localTimestamp = parseInt(localStorage.getItem('user_last_sync_time') || '0');
-
-                // 1. إذا كانت النسختان سحابياً ومحلياً متطابقتين بالوقت والجهاز نشط، نتخطى النافذة بصمت 👈
-                if (cloudTimestamp === localTimestamp && allVideos.length > 0) {
-                  logToCloudConsole('📊 النسخة السحابية مطابقة تماماً للمكتبة المحلية الحالية، تخطي نافذة المزامنة المزعجة.');
-                } else {
-                  // حالة 1: التطبيق فارغ تماماً (تثبيت جديد)، جلب صامت بدون إزعاج
-                  // حالة 2: الختم الزمني مختلف (أحدث على السحاب)، إظهار نافذة التأكيد لمنع تصادم التعديلات بين الأجهزة
-                  const shouldRestoreSilently = allVideos.length === 0;
-                  
-                  let confirmed = false;
-                  if (shouldRestoreSilently) {
-                    confirmed = true;
-                  } else {
-                    confirmed = confirm(`تم العثور على نسخة سحابية موحدة تحتوي على ${count} فيديو ومجلداتك المخصصة ومؤرخة بوقت مختلف، هل تود مزامنة هذا الجهاز معها الآن؟`);
-                  }
-
-                  if (confirmed) {
-                    allVideos = backupData.library || [];
-                    subscriptionGroups = backupData.groups || {};
-                    favoriteIds = new Set(backupData.favorites || []);
-                    subscriptionsDb = backupData.subscriptionsDb || {};
-
-                    // استعادة خلاصة الاشتراكات المباشرة أو بناؤها تلقائياً من أحدث فيديوهات الأرشيف 👈
-                    if (Array.isArray(backupData.cachedFeed) && backupData.cachedFeed.length > 0) {
-                      cachedSubscriptionsFeed = backupData.cachedFeed;
-                    } else {
-                      cachedSubscriptionsFeed = Object.keys(subscriptionsDb)
-                        .map(vId => ({
-                          id: 'sub_' + vId,
-                          title: subscriptionsDb[vId].title,
-                          channel: subscriptionsDb[vId].channel,
-                          thumbnail: subscriptionsDb[vId].thumbnail,
-                          url: subscriptionsDb[vId].url,
-                          parentPlaylistId: subscriptionsDb[vId].parentPlaylistId,
-                          parentPlaylistName: subscriptionsDb[vId].parentPlaylistName,
-                          publishedAt: subscriptionsDb[vId].publishedAt,
-                          duration: subscriptionsDb[vId].duration,
-                          isShort: subscriptionsDb[vId].isShort,
-                          category: subscriptionsDb[vId].category
-                        }))
-                        .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0))
-                        .slice(0, 150);
-                    }
-
-                    // حفظ البيانات بالكامل محلياً على المتصفح الجديد فوراً 👈
-                    saveLibraryToStorage();
-                    saveSubscriptionsDbToStorage();
-                    saveCachedFeedToStorage();
-                    if (Array.isArray(backupData.categoryOrder)) {
-                      customCategoryOrder = backupData.categoryOrder;
-                      localStorage.setItem('user_custom_category_order', JSON.stringify(customCategoryOrder));
-                    }
-                    localStorage.setItem('user_subscription_groups', JSON.stringify(subscriptionGroups));
-                    localStorage.setItem('user_youtube_favorites', JSON.stringify([...favoriteIds]));
-                    
-                    // تجميد وتطابق الختم الزمني محلياً لتجنب التكرار بعد المزامنة الناجحة
-                    if (cloudTimestamp) {
-                      localStorage.setItem('user_last_sync_time', cloudTimestamp);
-                    }
-
-                    initApp();
-                    logToCloudConsole('✅ تم بنجاح تفعيل التزامن السحابي الموحد (الفيديوهات + المجلدات + المفضلة)!');
-                    showToast(t('toastLibraryRestored'));
-                  }
-                }
+              if (cloudTimestamp) {
+                localStorage.setItem('user_last_sync_time', cloudTimestamp);
               }
+
+              categoryDataVersion++;
+              initApp();
+
+              // إخراج الشاشة من الأرشيف المؤقت إلى الخلاصة المباشرة فور وصول البيانات 👈
+              if (cachedSubscriptionsFeed.length > 0 && (activeView === 'subscriptions' || activeView === 'shorts' || activeView === 'archive_videos' || activeView === 'archive_shorts')) {
+                renderFilteredSubscriptions(cachedSubscriptionsFeed, activeView.includes('shorts') ? 'shorts' : 'videos');
+              }
+
+              logToCloudConsole('✅ تم بنجاح تفعيل التزامن السحابي الموحد!');
+              showToast(t('toastLibraryRestored'));
             }
           }
         }
