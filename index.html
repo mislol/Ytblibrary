@@ -3661,9 +3661,12 @@
           const snippet = item.snippet;
           if (snippet && snippet.resourceId && snippet.resourceId.kind === 'youtube#video') {
             const vId = snippet.resourceId.videoId;
-            videoIds.push(vId); // 👈 إضافة المعرف للمصفوفة بنجاح وبدون أي أخطاء
+            const savedDur = subscriptionsDb[vId]?.duration;
+            if ((!savedDur || savedDur === '00:00') && !videoIds.includes(vId)) {
+              videoIds.push(vId); // جلب التوقيت للفيديوهات الجديدة أو التي توقيتها 00:00 فقط 👈
+            }
 
-            let finalCategory = 'غ-مصنف'; // افتراضي
+            let finalCategory = 'غ-مصنف'; // افتراضيغ-مصنف'; // افتراضي
 
             // إذا كان هذا الفيديو مصنفاً ومحفوظاً مسبقاً في قاعدة البيانات، نسترجع تصنيفه ونحدّث بقية الحقول
             if (subscriptionsDb[vId]) {
@@ -3709,8 +3712,13 @@
           return;
         }
 
-        // تقسيم طلب المدد الزمنية إلى دفعات (كل دفعة 50 معرّف كحد أقصى تماشياً مع قوانين قوقل الصارمة)
-        logToCloudConsole(`⏳ جاري استدعاء تفاصيل الأوقات لـ ${tempVideos.length} فيديو على دفعات متتالية...`);
+        // تقسيم طلب المدد الزمنية إلى دفعات (للجديدة فقط لتوفير السرعة والكوتا) 👈
+        if (videoIds.length === 0) {
+          logToCloudConsole(`✅ جميع الفيديوهات (${tempVideos.length}) تملك أوقاتها مسبقاً، تم توفير الكوتا وتخطي طلب التوقيتات.`);
+        } else {
+          const skippedCount = tempVideos.length - videoIds.length;
+          logToCloudConsole(`⚡ تم توفير الكوتا: جاري جلب الأوقات لـ ${videoIds.length} فيديو جديد فقط (وتخطي ${skippedCount} محفوظة مسبقاً)...`);
+        }
         const batches = [];
         for (let i = 0; i < videoIds.length; i += 50) {
           batches.push(videoIds.slice(i, i + 50));
