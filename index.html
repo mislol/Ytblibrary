@@ -897,6 +897,31 @@
       color: var(--text-secondary);
       margin-bottom: 10px; /* تضييق المساحة السفلية لكرت الفيديو */
       font-weight: 400; /* خط عادي للمعلومات الثنائية */
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .meta-inline-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .meta-icon-svg {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+      opacity: 0.85;
+    }
+
+    [dir="rtl"] .channel-triangle-svg {
+      transform: scaleX(-1);
+    }
+
+    .meta-dot-sep {
+      opacity: 0.7;
     }
 
     .card-footer {
@@ -6273,12 +6298,75 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       const channelP = document.createElement('p');
       channelP.className = 'channel-name';
       channelP.style.marginTop = '4px'; // تباعد ناعم تحت العنوان مباشرة
-      
-      // معالجة وحساب الوقت المنقضي احتياطياً في حال توفر حقل تاريخ النشر 👈
-      const relativeTimeStr = video.publishedAt ? getRelativeTime(video.publishedAt) : '';
-      const timeSuffix = relativeTimeStr ? ` • ${relativeTimeStr}` : '';
 
-      channelP.textContent = `🎙️ ${video.channel}${video.parentPlaylistName ? ` | 📁 ${video.parentPlaylistName}` : ''}${timeSuffix}`;
+      const isSubscriptionVideo = (video.parentPlaylistId === 'subscriptions_feed') || String(video.id).startsWith('sub_');
+      const relativeTimeStr = video.publishedAt ? getRelativeTime(video.publishedAt) : '';
+
+      // 1. اسم القناة مع أيقونة مثلث/سهم رمادي أنيق 👈
+      const channelItem = document.createElement('span');
+      channelItem.className = 'meta-inline-item';
+
+      const triSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      triSvg.setAttribute('viewBox', '0 0 16 16');
+      triSvg.setAttribute('class', 'meta-icon-svg channel-triangle-svg');
+      const triPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      triPath.setAttribute('fill', 'currentColor');
+      triPath.setAttribute('d', 'M4.5 3.3a.8.8 0 0 1 1.22-.68l7.4 4.7a.8.8 0 0 1 0 1.36l-7.4 4.7A.8.8 0 0 1 4.5 12.7V3.3z');
+      triSvg.appendChild(triPath);
+
+      const channelText = document.createElement('span');
+      channelText.textContent = video.channel || '';
+      channelItem.appendChild(triSvg);
+      channelItem.appendChild(channelText);
+      channelP.appendChild(channelItem);
+
+      // 2. اسم القائمة (يظهر فقط في المكتبة ويختفي تماماً في الاشتراكات والأرشيف) 👈
+      if (!isSubscriptionVideo && video.parentPlaylistName) {
+        const sepPl = document.createElement('span');
+        sepPl.className = 'meta-dot-sep';
+        sepPl.textContent = '•';
+        channelP.appendChild(sepPl);
+
+        const plItem = document.createElement('span');
+        plItem.className = 'meta-inline-item';
+        plItem.textContent = `📁 ${video.parentPlaylistName}`;
+        channelP.appendChild(plItem);
+      }
+
+      // 3. التوقيت مع أيقونة ساعة صغيرة رمادية أنيقة 👈
+      if (relativeTimeStr) {
+        const sepTime = document.createElement('span');
+        sepTime.className = 'meta-dot-sep';
+        sepTime.textContent = '•';
+        channelP.appendChild(sepTime);
+
+        const timeItem = document.createElement('span');
+        timeItem.className = 'meta-inline-item';
+
+        const clockSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        clockSvg.setAttribute('viewBox', '0 0 24 24');
+        clockSvg.setAttribute('fill', 'none');
+        clockSvg.setAttribute('stroke', 'currentColor');
+        clockSvg.setAttribute('stroke-width', '2.1');
+        clockSvg.setAttribute('stroke-linecap', 'round');
+        clockSvg.setAttribute('stroke-linejoin', 'round');
+        clockSvg.setAttribute('class', 'meta-icon-svg');
+        const clockCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        clockCircle.setAttribute('cx', '12');
+        clockCircle.setAttribute('cy', '12');
+        clockCircle.setAttribute('r', '9');
+        const clockHands = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+        clockHands.setAttribute('points', '12 7 12 12 15.5 13.5');
+        clockSvg.appendChild(clockCircle);
+        clockSvg.appendChild(clockHands);
+
+        const timeText = document.createElement('span');
+        timeText.textContent = relativeTimeStr;
+        timeItem.appendChild(clockSvg);
+        timeItem.appendChild(timeText);
+        channelP.appendChild(timeItem);
+      }
+
       infoBlock.appendChild(channelP);
       
 
