@@ -211,6 +211,32 @@
       transform: translateY(-1px);
     }
 
+    .quota-badge-pill {
+      background-color: var(--bg-tertiary);
+      color: var(--text-secondary);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 20px;
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      font-family: 'Cairo', sans-serif;
+    }
+
+    .quota-badge-pill.quota-warn {
+      color: var(--gold-color);
+      border-color: var(--gold-color);
+    }
+
+    .quota-badge-pill.quota-danger {
+      color: var(--danger-color);
+      border-color: var(--danger-color);
+    }
+
     /* لوحة استيراد البيانات وإدارة الملفات */
     .import-panel {
       max-width: 1400px;
@@ -1470,6 +1496,7 @@
         </div>
 
         <button id="googleSignOutBtn" class="btn btn-secondary" style="display: none;" onclick="handleGoogleSignOut()"><span class="icon">🔓</span> <span data-i18n="signOut">خروج</span></button>
+        <button id="quotaUsageBadge" class="quota-badge-pill" onclick="showQuotaDetailsToast()" title="الاستهلاك التقريبي لكوتا يوتيوب اليوم (من أصل 10,000)">⚡ 0 / 10,000</button>
         <button id="bulkEditModeBtn" class="btn btn-secondary" style="color: var(--gold-color);"><span class="icon">⚙️</span> <span data-i18n="bulkEdit">تعديل جماعي</span></button>
 
         <!-- قائمة الأدوات المنسدلة: تجمع استيراد/تحديث التوقيتات/تصدير/مسح بدل تشتيتها كأزرار منفصلة -->
@@ -3619,64 +3646,91 @@
       logToCloudConsole('📡 جاري البدء في جلب تحديثات خلاصة الاشتراكات سحابياً بطلب مباشر منك...');
 
       try {
-        // جلب أول 50 قناة مشتركة والأكثر نشاطاً وتحديثاً مؤخراً من يوتيوب 👈
-        const subsUrl = 'https://www.googleapis.com/youtube/v3/subscriptions?part=snippet&mine=true&maxResults=50&order=unread';
-        const subsRes = await fetch(subsUrl, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        
-        if (!subsRes.ok) throw new Error('فشل جلب قائمة القنوات المشترك بها.');
+        // جلب حتى 100 قناة مشتركة (صفحتين × 50) مرتبة حسب النشاط (unread) 👈
+        let subsItems = [];
+        let subsPageToken = '';
+        for (let p = 0; p < 2; p++) {
+          let subsUrl = 'https://www.googleapis.com/youtube/v3/subscriptions?part=snippet&mine=true&maxResults=50&order=unread';
+          if (subsPageToken) subsUrl += `&pageToken=${subsPageToken}`;
 
-        const subsData = await subsRes.json();
-        if (!subsData.items || subsData.items.length === 0) {
+          const subsRes = await fetch(subsUrl, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          });
+          addQuotaUsage(1);
+
+          if (!subsRes.ok) {
+            if (p === 0) throw new Error('فشل جلب قائمة القنوات المشترك بها.');
+            break;
+          }
+
+          const subsData = await subsRes.json();
+          if (subsData.items && subsData.items.length > 0) {
+            subsItems.push(...subsData.items);
+          }
+          subsPageToken = subsData.nextPageToken || '';
+          if (!subsPageToken) break;
+        }
+
+        // إزالة أي تكرار محتمل بين الصفحتين حسب معرف القناة
+        const uniqueChannelsMap = new Map();
+        subsItems.forEach(item => {
+          const chId = item.snippet?.resourceId?.channelId;
+          if (chId && !uniqueChannelsMap.has(chId)) uniqueChannelsMap.set(chId, item);
+        });
+        subsItems = Array.from(uniqueChannelsMap.values());
+
+        if (subsItems.length === 0) {
           logToCloudConsole('⚠️ لم يتم العثور على أي قنوات مشترك بها في هذا الحساب.');
           initApp();
           return;
         }
 
-        logToCloudConsole(`📁 تم العثور على ${subsData.items.length} قناة مشترك بها. جاري استخراج آخر الفيديوهات المرفوعة...`);
+        logToCloudConsole(`📁 تم العثور على ${subsItems.length} قناة مشترك بها. جاري استخراج آخر الفيديوهات المرفوعة...`);
 
         // مصفوفة لتخزين معرفات مقاطع الشورتس المكتشفة من يوتيوب لجميع قنوات الاشتراكات 👈
         const shortsIds = [];
+        const allChannelsItems = [];
 
-        // جلب آخر 5 فيديوهات من المرفوعات لكل قناة بالتوازي
-        const promises = subsData.items.map(async (item) => {
-          const channelId = item.snippet.resourceId.channelId;
-          const uploadsPlaylistId = 'UU' + channelId.substring(2);
-          const playlistItemsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${uploadsPlaylistId}&maxResults=10`;
-          // إعداد رابط قائمة الشورتس الرسمية لنفس القناة 👈
-          const shortsPlaylistId = 'UUSH' + channelId.substring(2);
-          const shortsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${shortsPlaylistId}&maxResults=25`;
+        // تقسيم القنوات إلى دفعات من 25 قناة حتى لا ينضغط الهاتف أو المتصفح 👈
+        for (let start = 0; start < subsItems.length; start += 25) {
+          const chunk = subsItems.slice(start, start + 25);
+          const chunkPromises = chunk.map(async (item) => {
+            const channelId = item.snippet.resourceId.channelId;
+            const uploadsPlaylistId = 'UU' + channelId.substring(2);
+            const playlistItemsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${uploadsPlaylistId}&maxResults=10`;
+            const shortsPlaylistId = 'UUSH' + channelId.substring(2);
+            const shortsUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${shortsPlaylistId}&maxResults=25`;
 
-          try {
-            // تنفيذ طلبي جلب المرفوعات العامة والشورتس بالتوازي لسرعة فائقة 👈
-            const [resUploads, resShorts] = await Promise.all([
-              fetch(playlistItemsUrl, { headers: { 'Authorization': `Bearer ${token}` } }),
-              fetch(shortsUrl, { headers: { 'Authorization': `Bearer ${token}` } }).catch(() => null) // تجاهل أخطاء عدم دعم القناة للشورتس (404)
-            ]);
+            try {
+              const [resUploads, resShorts] = await Promise.all([
+                fetch(playlistItemsUrl, { headers: { 'Authorization': `Bearer ${token}` } }),
+                fetch(shortsUrl, { headers: { 'Authorization': `Bearer ${token}` } }).catch(() => null)
+              ]);
+              addQuotaUsage(2); // 1 للمرفوعات + 1 للشورتس
 
-            // استخراج معرفات مقاطع الشورتس وتخزينها في المصفوفة الموحدة إن وجدت 👈
-            if (resShorts && resShorts.ok) {
-              const shortsData = await resShorts.json();
-              if (shortsData.items) {
-                shortsData.items.forEach(sh => {
-                  const sId = sh.snippet?.resourceId?.videoId;
-                  if (sId) shortsIds.push(sId);
-                });
+              if (resShorts && resShorts.ok) {
+                const shortsData = await resShorts.json();
+                if (shortsData.items) {
+                  shortsData.items.forEach(sh => {
+                    const sId = sh.snippet?.resourceId?.videoId;
+                    if (sId) shortsIds.push(sId);
+                  });
+                }
               }
-            }
 
-            if (resUploads && resUploads.ok) {
-              const data = await resUploads.json();
-              return data.items || [];
+              if (resUploads && resUploads.ok) {
+                const data = await resUploads.json();
+                return data.items || [];
+              }
+            } catch (e) {
+              console.error(e);
             }
-          } catch (e) {
-            console.error(e);
-          }
-          return [];
-        });
+            return [];
+          });
 
-        const allChannelsItems = await Promise.all(promises);
+          const chunkResults = await Promise.all(chunkPromises);
+          allChannelsItems.push(...chunkResults);
+        }
         
         // تعريف وتأمين المتغيرات بشكل سليم لمنع خطأ ReferenceError 👈
         let videoIds = []; // 👈 تم استرجاع تعريف مصفوفة المعرفات هنا بنجاح
@@ -3758,6 +3812,7 @@
             const detailsRes = await fetch(videoDetailsUrl, {
               headers: { 'Authorization': `Bearer ${token}` }
             });
+            addQuotaUsage(1);
             if (detailsRes.ok) {
               const detailsData = await detailsRes.json();
               if (detailsData.items) {
@@ -3899,8 +3954,8 @@
         logToCloudConsole(`📹 تم فرز وعرض آخر ${result.length} فيديو طويل من اشتراكاتك.`);
       }
   
-      // تصفية وعرض أول 100 عنصر فقط من النتائج المصفاة (تم التحديث لتتوافق مع صفحتين) 👈
-      filteredVideos = result.slice(0, 100);
+      // تصفية وعرض أحدث 200 عنصر من النتائج المصفاة (4 صفحات لتناسب الـ 100 قناة) 👈
+      filteredVideos = result.slice(0, 200);
       currentPage = 1;
 
       // إزالة تحديد الأزرار الأخرى في الواجهة
@@ -4087,6 +4142,7 @@ async function classifySubscriptionsOnDemand() {
             'Authorization': `Bearer ${token}`
           }
         });
+        addQuotaUsage(1);
         if (res.ok) {
           const data = await res.json();
           
@@ -4146,6 +4202,7 @@ async function classifySubscriptionsOnDemand() {
             'Authorization': `Bearer ${token}`
           }
         });
+        addQuotaUsage(1);
         if (!res.ok) {
           const errData = await res.json();
           throw new Error(errData.error.message || 'خطأ في جلب بيانات القائمة السحابية.');
@@ -4331,6 +4388,7 @@ async function classifySubscriptionsOnDemand() {
 
         try {
           const res = await fetch(url, { headers });
+          addQuotaUsage(1);
           if (res.ok) {
             const data = await res.json();
             if (data.items) {
@@ -4882,6 +4940,62 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       window.location.href = authUrl;
     }
 
+  function getQuotaResetDateKey() {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+      } catch (e) {
+        return new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    function getQuotaData() {
+      const todayKey = getQuotaResetDateKey();
+      try {
+        const raw = localStorage.getItem('user_yt_quota_usage');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.date === todayKey) return parsed;
+        }
+      } catch (e) {}
+      return { date: todayKey, used: 0 };
+    }
+
+    function addQuotaUsage(units = 1) {
+      if (!units || units <= 0) return;
+      const data = getQuotaData();
+      data.used += units;
+      try {
+        localStorage.setItem('user_yt_quota_usage', JSON.stringify(data));
+      } catch (e) {}
+      updateQuotaUI();
+    }
+
+    function updateQuotaUI() {
+      const badge = document.getElementById('quotaUsageBadge');
+      if (!badge) return;
+      const token = getValidAccessToken();
+      if (!token) {
+        badge.style.display = 'none';
+        return;
+      }
+      const data = getQuotaData();
+      badge.style.display = 'inline-flex';
+      badge.textContent = `⚡ ${data.used.toLocaleString('en-US')} / 10,000`;
+      badge.classList.remove('quota-warn', 'quota-danger');
+      if (data.used >= 9000) badge.classList.add('quota-danger');
+      else if (data.used >= 7000) badge.classList.add('quota-warn');
+    }
+
+    function showQuotaDetailsToast() {
+      const data = getQuotaData();
+      const remaining = Math.max(0, 10000 - data.used);
+      if (currentLang === 'en') {
+        showToast(`⚡ Estimated today's YouTube API usage: ${data.used} / 10,000 (Remaining: ~${remaining}). Resets daily.`);
+      } else {
+        showToast(`⚡ الاستهلاك التقريبي اليوم: ${data.used} من 10,000 وحدة (المتبقي: ~${remaining}). يتجدد يومياً.`);
+      }
+    }
+
   // تحديث الواجهة والتحكم بظهور حاوية الاشتراكات المنسدلة سحابياً 👈
     function updateAuthUI() {
       const token = getValidAccessToken();
@@ -4899,6 +5013,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         if (syncDropdownGroup) syncDropdownGroup.style.display = 'none';
         if (subscriptionsDropdownContainer) subscriptionsDropdownContainer.style.display = 'none'; // إخفاء حاوية الاشتراكات المنسدلة 👈
       }
+      updateQuotaUI();
     }
 
     async function saveBackupToGoogleDrive() {
@@ -5175,6 +5290,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           },
           body: JSON.stringify(body)
         });
+        addQuotaUsage(50);
 
         if (res.ok) {
           const data = await res.json();
@@ -5322,6 +5438,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                 'Authorization': 'Bearer ' + token
               }
             });
+            addQuotaUsage(50);
             if (res.status === 204) {
               showToast(t('toastVideoDeletedCloudYoutube'));
             } else {
@@ -5673,6 +5790,7 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
                 'Authorization': 'Bearer ' + token
               }
             });
+            addQuotaUsage(50);
             if (res.status === 204) {
               showToast(t('toastVideoDeletedCloud'));
             } else {
@@ -6816,6 +6934,7 @@ async function fetchAllCloudSubscribedChannels() {
       const res = await fetch(url, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      addQuotaUsage(1);
       if (!res.ok) break;
 
       const data = await res.json();
