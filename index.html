@@ -2543,20 +2543,11 @@
     const statTotalChannels = document.getElementById('statTotalChannels');
     const statTotalCategories = document.getElementById('statTotalCategories');
 
-    // تشغيل وإعداد واجهة التحكم عند تحميل المستند (بدون تجميد الواجهة أبداً) 👈
+    // تشغيل وإعداد واجهة التحكم عند تحميل المستند (مصحح ومغلق 100%) 👈
     window.addEventListener('DOMContentLoaded', async () => {
+      await handleOAuthCallback();
       await loadLibraryData();
-
-      // تنفيذ المصادقة والمزامنة في الخلفية لكي تظهر فيديوهاتك وأزرارك فوراً 👈
-      (async () => {
-        const hadTokenBefore = !!getValidAccessToken();
-        await handleOAuthCallback();
-        const hasTokenNow = !!getValidAccessToken();
-        if (!hadTokenBefore && hasTokenNow) {
-          switchNavTab('subscriptions');
-        }
-        runCloudStartupSync();
-      })();
+      runCloudStartupSync();
 
       // تجديد صامت تلقائي للتوكن عند العودة للتبويب أو كل 5 دقائق قبل انتهائه 👈
       document.addEventListener('visibilitychange', async () => {
@@ -2567,6 +2558,7 @@
       setInterval(() => {
         ensureFreshTokensSilently();
       }, 5 * 60 * 1000);
+
       searchInput.addEventListener('input', () => { currentPage = 1; applyFiltersAndSort(); });
       categoryFilter.addEventListener('change', (e) => { 
         currentPage = 1; 
@@ -4865,22 +4857,6 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
       }
     }
 
-    // دالة اتصال بمهلة قصوى (8 ثوانٍ) لمنع تعليق الصفحة عند ضعف الشبكة أو حجب النطاق 👈
-    async function postToOAuthWorker(payload, timeoutMs = 8000) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        return await fetch(OAUTH_WORKER_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
     async function refreshAccessTokenSilently() {
       if (_activeRefreshPromise) return _activeRefreshPromise;
 
@@ -4889,10 +4865,14 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
 
       _activeRefreshPromise = (async () => {
         try {
-          const res = await postToOAuthWorker({
-            action: 'refresh',
-            refresh_token: refreshToken
-          }, 8000);
+          const res = await fetch(OAUTH_WORKER_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'refresh',
+              refresh_token: refreshToken
+            })
+          });
           const data = await res.json();
 
           if (res.ok && data.access_token) {
@@ -4913,7 +4893,6 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
           }
         } catch (err) {
           console.error('Silent refresh error:', err);
-          logToCloudConsole('⚠️ تعذّر الاتصال بخادم التجديد (تحقق من الشبكة أو VPN).');
           return null;
         } finally {
           _activeRefreshPromise = null;
@@ -4988,13 +4967,17 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         const redirectUri = window.location.origin + window.location.pathname;
         history.replaceState(null, "", window.location.pathname);
 
-       try {
+        try {
           logToCloudConsole('🔐 جاري تفعيل الدخول الدائم عبر Cloudflare Worker...');
-          const res = await postToOAuthWorker({
-            action: 'exchange',
-            code: authCode,
-            redirect_uri: redirectUri
-          }, 8000);
+          const res = await fetch(OAUTH_WORKER_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'exchange',
+              code: authCode,
+              redirect_uri: redirectUri
+            })
+          });
           const data = await res.json();
 
           if (res.ok && data.access_token) {
@@ -5053,11 +5036,6 @@ ${titles.map((t, idx) => `${idx + 1}. ${t}`).join('\n')}`;
         const renewed = await refreshAccessTokenSilently();
         if (renewed) {
           updateAuthUI();
-          return;
-        }
-        // إذا ما زال التصريح الدائم محفوظاً، لا نطردك لصفحة قوقل بسبب انقطاع مؤقت في الشبكة 👈
-        if (localStorage.getItem('user_google_refresh_token')) {
-          showToast('⚠️ تعذّر الاتصال بخادم التجديد (تحقق من الإنترنت أو الـ VPN).');
           return;
         }
       }
